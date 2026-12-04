@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { prisma } from './prisma';
 import { fetchAllSOData } from './accurate';
+import { acquireSyncLock, releaseSyncLock } from './sync-lock';
 
 // ─── Config ──────────────────────────────────────────────────
 
@@ -189,6 +190,11 @@ export async function startSOScheduler(): Promise<void> {
                 return;
             }
         }
+        const lock = acquireSyncLock('so-scheduler');
+        if (!lock.acquired) {
+            console.log(`[SO Scheduler] Skipping — Accurate lock held by "${lock.holder}" (${lock.runningMinutes}m)`);
+            return;
+        }
         soIsRunning = true;
         soIsRunningTimestamp = Date.now();
         try {
@@ -196,6 +202,7 @@ export async function startSOScheduler(): Promise<void> {
         } finally {
             soIsRunning = false;
             soIsRunningTimestamp = 0;
+            releaseSyncLock('so-scheduler');
         }
     }, {
         timezone: 'Asia/Jakarta',

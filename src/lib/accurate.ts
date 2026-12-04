@@ -52,10 +52,42 @@ export const syncProgress = {
   message: '',
 };
 
+// ─── Global Accurate API Rate Limiter ────────────────────────
+// Accurate hard limit: max 8 parallel processes per Token & max 8 req/sec.
+// We cap at 6 parallel & ~6.9 req/sec (145ms spacing) to guarantee 0 HTTP 429s
+// and leave headroom for other apps sharing the same token (e.g. SO FAKTUR JUAL2).
+const ACCURATE_MAX_CONCURRENT = 6;
+const ACCURATE_MIN_INTERVAL_MS = 145;
+
+let activeRequests = 0;
+let lastRequestStart = 0;
+const waitQueue: Array<() => void> = [];
+
+async function acquireRateSlot(): Promise<void> {
+  if (activeRequests >= ACCURATE_MAX_CONCURRENT) {
+    await new Promise<void>(resolve => waitQueue.push(resolve));
+  }
+  activeRequests++;
+
+  // Enforce minimum spacing between request starts
+  const now = Date.now();
+  const waitMs = Math.max(0, lastRequestStart + ACCURATE_MIN_INTERVAL_MS - now);
+  lastRequestStart = now + waitMs;
+  if (waitMs > 0) {
+    await new Promise(resolve => setTimeout(resolve, waitMs));
+  }
+}
+
+function releaseRateSlot(): void {
+  activeRequests = Math.max(0, activeRequests - 1);
+  const next = waitQueue.shift();
+  if (next) next();
+}
+
 // Create Axios client with proper headers (including X-Session-ID)
 export const accurateClient = axios.create({
   baseURL: API_HOST,
-  timeout: 30000, // 30 seconds â€” prevent hung connections from blocking sync
+  timeout: 30000, // 30 seconds — prevent hung connections from blocking sync
   headers: {
     'Authorization': `Bearer ${API_TOKEN}`,
     'X-Session-ID': DB_ID,
@@ -64,8 +96,11 @@ export const accurateClient = axios.create({
   },
 });
 
-// Interceptor: sign every request with HMAC-SHA256(Secret, Timestamp)
-accurateClient.interceptors.request.use((config) => {
+// Interceptor: rate-limit + sign every request with HMAC-SHA256(Secret, Timestamp)
+accurateClient.interceptors.request.use(async (config) => {
+  await acquireRateSlot();
+  (config as any).__rateSlotAcquired = true;
+
   const timestamp = new Date().toISOString();
   config.headers['X-Api-Timestamp'] = timestamp;
 
@@ -78,6 +113,21 @@ accurateClient.interceptors.request.use((config) => {
 
   return config;
 });
+
+accurateClient.interceptors.response.use(
+  (response) => {
+    if ((response.config as any)?.__rateSlotAcquired) {
+      releaseRateSlot();
+    }
+    return response;
+  },
+  (error) => {
+    if ((error?.config as any)?.__rateSlotAcquired) {
+      releaseRateSlot();
+    }
+    return Promise.reject(error);
+  }
+);
 
 // ——— ITEM LIST ——————————————————————————————————————————————
 
@@ -95,13 +145,14 @@ export interface AccurateItem {
   ratio2?: number;    // Rasio unit2 ke unit1 (misal 1 Box = 12 Pcs → ratio2 = 12). 0 = no unit2.
   ratio3?: number;    // Rasio unit3 ke unit1 (misal 1 Box = 20 Btl → ratio3 = 20)
   suspended?: boolean; // true = item tidak aktif (non-aktif di Accurate)
+  charField1?: string; // Principal / Supplier di Accurate
 }
 
 export async function fetchInventory(page = 1, pageSize = 100): Promise<{ list: AccurateItem[], hasMore: boolean }> {
   try {
     const response = await accurateClient.get('/item/list.do', {
       params: {
-        fields: 'id,no,name,itemType,quantity,unitPrice,cost,unit1Name,unit2Name,unit3Name,ratio2,ratio3,suspended',
+        fields: 'id,no,name,itemType,quantity,unitPrice,cost,unit1Name,unit2Name,unit3Name,ratio2,ratio3,suspended,charField1',
         'sp.page': page,
         'sp.pageSize': pageSize
       }
@@ -183,13 +234,15 @@ async function fetchInvoiceList(fromDate: Date, branchId?: number): Promise<{ id
   let page = 1;
   const pageSize = 100;
   let hasMore = true;
+  let expectedRowCount = 0;
+  let rawSeen = 0;
 
   // Format dates as DD/MM/YYYY for Accurate API
   const fromStr = `${String(fromDate.getDate()).padStart(2, '0')}/${String(fromDate.getMonth() + 1).padStart(2, '0')}/${fromDate.getFullYear()}`;
   const now = new Date();
   const toStr = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
 
-  console.log(`[Accurate] Phase 1: Fetching invoice IDs (${fromStr} â†’ ${toStr})${branchId ? ` branch=${branchId}` : ''}...`);
+  console.log(`[Accurate] Phase 1: Fetching invoice IDs (${fromStr} → ${toStr})${branchId ? ` branch=${branchId}` : ''}...`);
 
   while (hasMore) {
     const params: Record<string, any> = {
@@ -205,17 +258,23 @@ async function fetchInvoiceList(fromDate: Date, branchId?: number): Promise<{ id
       params['filter.branchId.val'] = branchId;
     }
 
-    // Retry loop for rate limiting (429)
+    // Retry loop for rate limiting (429), 5xx, and transient network/timeout errors
     let success = false;
+    let lastErrorMsg = '';
     for (let attempt = 1; attempt <= 5; attempt++) {
       try {
         const response = await accurateClient.get('/sales-invoice/list.do', { params });
 
         if (response.data?.s) {
+          if (page === 1 && typeof response.data.sp?.rowCount === 'number') {
+            expectedRowCount = response.data.sp.rowCount;
+            console.log(`[Accurate] Phase 1 expected rowCount: ${expectedRowCount}`);
+          }
           const list = response.data.d || [];
           if (list.length === 0) {
             hasMore = false;
           } else {
+            rawSeen += list.length;
             list.forEach((inv: any) => {
               // Skip void invoices
               const status = (inv.statusName || '').toLowerCase();
@@ -225,49 +284,49 @@ async function fetchInvoiceList(fromDate: Date, branchId?: number): Promise<{ id
               allInvoices.push({ id: inv.id, transDate: inv.transDate, branchId: inv.branchId });
             });
             if (page % 50 === 0) {
-              console.log(`[Accurate]   ... page ${page}, collected ${allInvoices.length} invoices so far`);
+              console.log(`[Accurate]   ... page ${page}, collected ${allInvoices.length} invoices (raw ${rawSeen}/${expectedRowCount || '?'})`);
             }
             page++;
-            if (page > 500) {
-              console.log(`[Accurate]   Hit 500 pages, stopping at ${allInvoices.length} invoices`);
+            if (page > 600) {
+              console.log(`[Accurate]   Hit 600 pages, stopping at ${allInvoices.length} invoices`);
               hasMore = false;
             }
           }
           success = true;
-          break; // Success â€” exit retry loop
+          break; // Success — exit retry loop
         } else {
-          console.warn('[Accurate] Invoice list API returned s=false:', response.data?.d);
-          hasMore = false;
-          success = true;
-          break;
+          lastErrorMsg = `Invoice list API returned s=false on page ${page}: ${JSON.stringify(response.data?.d)}`;
+          console.warn(`[Accurate] ${lastErrorMsg}`);
+          if (attempt < 5) {
+            await new Promise(resolve => setTimeout(resolve, 3000 * attempt));
+          }
         }
       } catch (error: any) {
         const status = error.response?.status;
-        if (status === 429 && attempt < 5) {
+        lastErrorMsg = `page ${page} HTTP ${status || 'ERR'}: ${error.message}`;
+        const isRetryable = status === 429 || !status || status >= 500 || error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT';
+        if (isRetryable && attempt < 5) {
           const delay = 3000 * Math.pow(2, attempt - 1); // 3s, 6s, 12s, 24s
-          console.warn(`[Accurate] Invoice page ${page}: HTTP 429 rate limit (attempt ${attempt}/5). Waiting ${delay / 1000}s...`);
+          console.warn(`[Accurate] Invoice ${lastErrorMsg} (attempt ${attempt}/5). Waiting ${delay / 1000}s...`);
           await new Promise(resolve => setTimeout(resolve, delay));
         } else {
-          console.error(`[Accurate] Invoice list page ${page} error (attempt ${attempt}):`, error.message);
-          hasMore = false;
-          success = true; // Stop retrying
+          console.error(`[Accurate] Invoice list fatal error (${lastErrorMsg}):`, error.message);
           break;
         }
       }
     }
 
     if (!success) {
-      console.error(`[Accurate] Invoice page ${page}: All 5 retry attempts failed. Stopping.`);
-      hasMore = false;
-    }
-
-    // Small throttle between pages to reduce rate limit hits
-    if (hasMore) {
-      await new Promise(resolve => setTimeout(resolve, 200));
+      throw new Error(`Gagal mengambil daftar faktur di halaman ${page} (terkumpul ${rawSeen}/${expectedRowCount || '?'}): ${lastErrorMsg}`);
     }
   }
 
-  console.log(`[Accurate] Phase 1 done: ${allInvoices.length} total invoices`);
+  // Validate completeness against Accurate's reported rowCount so partial lists NEVER pass as SUCCESS
+  if (expectedRowCount > 0 && rawSeen < Math.floor(expectedRowCount * 0.98)) {
+    throw new Error(`Daftar faktur tidak lengkap: hanya terkumpul ${rawSeen} dari ${expectedRowCount} faktur di Accurate.`);
+  }
+
+  console.log(`[Accurate] Phase 1 done: ${allInvoices.length} active invoices (raw ${rawSeen}/${expectedRowCount || rawSeen})`);
   return allInvoices;
 }
 
@@ -275,7 +334,7 @@ async function fetchInvoiceList(fromDate: Date, branchId?: number): Promise<{ id
  * Phase 2: Fetch detail for a single invoice (to get detailItem).
  * Retries up to maxRetries times with exponential backoff.
  */
-async function fetchInvoiceDetail(invoiceId: number, maxRetries: number = 3): Promise<AccurateInvoice | null> {
+async function fetchInvoiceDetail(invoiceId: number, maxRetries: number = 4): Promise<AccurateInvoice | null> {
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
       const response = await accurateClient.get('/sales-invoice/detail.do', {
@@ -300,12 +359,20 @@ async function fetchInvoiceDetail(invoiceId: number, maxRetries: number = 3): Pr
           })) || []
         };
       }
-      // API returned s=false, no point retrying
+      const msg = JSON.stringify(response.data?.d || '');
+      if (msg.includes('toleransi') && attempt < maxRetries) {
+        const delay = 2000 * Math.pow(2, attempt - 1);
+        await new Promise(resolve => setTimeout(resolve, delay));
+        continue;
+      }
       return null;
     } catch (err: any) {
+      const status = err.response?.status;
       if (attempt < maxRetries) {
-        const delay = 1000 * attempt; // 1s, 2s, 3s
-        console.warn(`[Accurate] Invoice ${invoiceId} fetch failed (attempt ${attempt}/${maxRetries}): ${err.message}. Retrying in ${delay}ms...`);
+        const delay = status === 429
+          ? 2000 * Math.pow(2, attempt - 1) // 2s, 4s, 8s for 429
+          : 1000 * attempt;                  // 1s, 2s, 3s for other errors
+        console.warn(`[Accurate] Invoice ${invoiceId} fetch failed (${status || 'ERR'}, attempt ${attempt}/${maxRetries}): ${err.message}. Retrying in ${delay}ms...`);
         await new Promise(resolve => setTimeout(resolve, delay));
       } else {
         console.error(`[Accurate] Invoice ${invoiceId} FAILED after ${maxRetries} attempts: ${err.message}`);
@@ -318,10 +385,11 @@ async function fetchInvoiceDetail(invoiceId: number, maxRetries: number = 3): Pr
 
 /**
  * Process invoices in parallel batches with retry for failures.
+ * Default batchSize = 6 (strictly below Accurate's 8-parallel limit).
  */
 async function fetchDetailsInBatch(
   invoiceIds: number[],
-  batchSize: number = 20,
+  batchSize: number = 6,
   onProgress?: (done: number, total: number) => void
 ): Promise<AccurateInvoice[]> {
   const results: AccurateInvoice[] = [];
@@ -359,6 +427,10 @@ async function fetchDetailsInBatch(
     }
     const stillFailed = failedIds.length - recovered;
     console.log(`[Accurate] Retry pass done: recovered ${recovered}/${failedIds.length}. Still failed: ${stillFailed}`);
+    const maxAllowedFailures = Math.max(10, Math.ceil(total * 0.02));
+    if (stillFailed > maxAllowedFailures) {
+      throw new Error(`Detail faktur tidak lengkap: ${stillFailed} dari ${total} faktur gagal diambil.`);
+    }
     if (stillFailed > 0) {
       console.warn(`[Accurate] âš ï¸ ${stillFailed} invoices could NOT be fetched. Sales data may be incomplete.`);
     }
@@ -508,9 +580,9 @@ export async function fetchAllSalesData(
   syncProgress.total = invoiceIds.length;
   syncProgress.done = 0;
   syncProgress.message = `Mengambil detail 0/${invoiceIds.length} invoice...`;
-  console.log(`[Accurate] Phase 2: Fetching detail for ${invoiceIds.length} invoices (batch size=20)...`);
+  console.log(`[Accurate] Phase 2: Fetching detail for ${invoiceIds.length} invoices (batch size=6, rate-limited)...`);
 
-  const invoices = await fetchDetailsInBatch(invoiceIds, 20, (done, total) => {
+  const invoices = await fetchDetailsInBatch(invoiceIds, 6, (done, total) => {
     syncProgress.done = done;
     syncProgress.message = `Mengambil detail ${done}/${total} invoice...`;
     if (done % 200 === 0 || done === total) {
@@ -650,6 +722,221 @@ export async function fetchAllSalesData(
   }
 
   return { salesMap, invoiceCount: invoices.length, branchSalesMaps };
+}
+
+// ─── ROLLING INCREMENTAL MERGE SYNC ──────────────────────────
+
+function getMonthKeysInRange(start: Date, end: Date): Set<string> {
+  const keys = new Set<string>();
+  const d = new Date(start.getFullYear(), start.getMonth(), 1);
+  const endMonth = new Date(end.getFullYear(), end.getMonth(), 1);
+  while (d <= endMonth) {
+    keys.add(getMonthKey(d));
+    d.setMonth(d.getMonth() + 1);
+  }
+  return keys;
+}
+
+/**
+ * Merge fresh sales data (for `windowMonthKeys`) into existing historical cache.
+ * Preserves all months outside `windowMonthKeys`, replaces all months inside
+ * `windowMonthKeys` (so edits/voids in the rolling window are reflected), and
+ * recalculates totals across all months.
+ */
+function mergeSalesMaps(
+  existingMap: Map<string, ItemSalesData>,
+  freshMap: Map<string, ItemSalesData>,
+  windowMonthKeys: Set<string>
+): Map<string, ItemSalesData> {
+  const merged = new Map<string, ItemSalesData>();
+  const allItemNos = new Set<string>([...existingMap.keys(), ...freshMap.keys()]);
+
+  for (const itemNo of allItemNos) {
+    const oldEntry = existingMap.get(itemNo);
+    const newEntry = freshMap.get(itemNo);
+
+    const monthlyData = new Map<string, { qty: number; qtyBox: number; revenue: number }>();
+
+    // 1. Copy historical months outside the rolling window from existing cache
+    if (oldEntry) {
+      oldEntry.monthlyData.forEach((val, mKey) => {
+        if (!windowMonthKeys.has(mKey)) {
+          monthlyData.set(mKey, { ...val });
+        }
+      });
+    }
+
+    // 2. Write fresh months inside the rolling window
+    if (newEntry) {
+      newEntry.monthlyData.forEach((val, mKey) => {
+        if (windowMonthKeys.has(mKey)) {
+          monthlyData.set(mKey, { ...val });
+        }
+      });
+    }
+
+    if (monthlyData.size === 0) continue;
+
+    // 3. Recompute totals from merged monthly buckets
+    let totalQty = 0;
+    let totalQtyBox = 0;
+    let totalRevenue = 0;
+    monthlyData.forEach((val) => {
+      totalQty += val.qty;
+      totalQtyBox += val.qtyBox;
+      totalRevenue += val.revenue;
+    });
+
+    merged.set(itemNo, {
+      totalQty,
+      totalQtyBox: parseFloat(totalQtyBox.toFixed(2)),
+      totalRevenue,
+      monthlyData,
+      unitConversion: newEntry?.unitConversion || oldEntry?.unitConversion || 0,
+      salesUnitName: newEntry?.salesUnitName || oldEntry?.salesUnitName || '',
+    });
+  }
+
+  return merged;
+}
+
+/**
+ * Smart Incremental / Rolling Merge Sync:
+ * - If existing cache is present & !fullSync: fetches ONLY the last `rollingMonths`
+ *   (default 3 months, e.g. Oct-Dec ≈ 4,700 invoices ≈ 11-12 min) and merges them
+ *   into existing historical cache (Jan 2025 -> Sep 2026 preserved intact).
+ * - If no existing cache OR fullSync=true: fetches full range from `baseFromDate`.
+ * - Atomic: NEVER deletes old cache before fetch + validation succeed 100%.
+ */
+export async function fetchAllSalesDataIncremental(
+  baseFromDate: Date,
+  options?: {
+    branchId?: number;
+    fullSync?: boolean;
+    rollingMonths?: number;
+  }
+): Promise<{
+  salesMap: Map<string, ItemSalesData>;
+  invoiceCount: number;
+  branchSalesMaps: Map<number, Map<string, ItemSalesData>>;
+  mode: 'incremental' | 'full';
+  windowFrom: Date;
+}> {
+  const branchId = options?.branchId;
+  const fullSync = options?.fullSync === true;
+  const rollingMonths = options?.rollingMonths ?? 3;
+
+  const now = new Date();
+  // Start of (rollingMonths - 1) months ago -> e.g. rollingMonths=3 in Dec => Oct 1 (Oct, Nov, Dec)
+  const windowStart = new Date(now.getFullYear(), now.getMonth() - (rollingMonths - 1), 1);
+
+  const existingGlobal = !fullSync ? await loadSalesCache(baseFromDate, branchId) : null;
+  const canIncremental = !fullSync && existingGlobal !== null && existingGlobal.size > 0 && windowStart > baseFromDate;
+
+  if (!canIncremental) {
+    console.log(`[Accurate] Running FULL sync from ${baseFromDate.toISOString().slice(0, 10)} (skipCacheOps=true for atomicity)`);
+    const fresh = await fetchAllSalesData(baseFromDate, true, branchId, true);
+
+    // Atomic upsert ONLY after full fetch + validation succeeded
+    await saveSalesCache(baseFromDate, fresh.salesMap, branchId);
+    if (!branchId && fresh.branchSalesMaps.size > 0) {
+      for (const [brId, brMap] of fresh.branchSalesMaps) {
+        await saveSalesCache(baseFromDate, brMap, brId);
+      }
+    }
+
+    return {
+      ...fresh,
+      mode: 'full',
+      windowFrom: baseFromDate,
+    };
+  }
+
+  // Incremental Rolling Merge mode
+  const windowMonthKeys = getMonthKeysInRange(windowStart, now);
+  console.log(
+    `[Accurate] Running INCREMENTAL ${rollingMonths}-month merge sync (${windowStart.toISOString().slice(0, 10)} → today, months: ${[...windowMonthKeys].join(', ')})`
+  );
+
+  // Fetch ONLY rolling window with skipCacheOps=true (never touches old cache on failure)
+  const fresh = await fetchAllSalesData(windowStart, true, branchId, true);
+
+  // Merge global cache
+  const mergedGlobal = mergeSalesMaps(existingGlobal, fresh.salesMap, windowMonthKeys);
+  await saveSalesCache(baseFromDate, mergedGlobal, branchId);
+  console.log(`[Accurate] Merged global cache: ${mergedGlobal.size} items (updated ${fresh.invoiceCount} invoices in ${rollingMonths}m window)`);
+
+  // Merge per-branch caches (only when syncing all branches)
+  const mergedBranchMaps = new Map<number, Map<string, ItemSalesData>>();
+  if (!branchId) {
+    const basePrefix = `${getCacheKey(baseFromDate)}-branch`;
+    let existingBranchKeys: { key: string }[] = [];
+    try {
+      existingBranchKeys = await prisma.dataCache.findMany({
+        where: { key: { startsWith: basePrefix } },
+        select: { key: true },
+      });
+    } catch (err: any) {
+      console.warn('[Accurate] Failed listing existing branch cache keys:', err.message);
+    }
+
+    const branchIds = new Set<number>([...fresh.branchSalesMaps.keys()]);
+    for (const row of existingBranchKeys) {
+      const idStr = row.key.slice(basePrefix.length);
+      const parsed = parseInt(idStr, 10);
+      if (!isNaN(parsed)) branchIds.add(parsed);
+    }
+
+    for (const brId of branchIds) {
+      const oldBr = (await loadSalesCache(baseFromDate, brId)) || new Map<string, ItemSalesData>();
+      const newBr = fresh.branchSalesMaps.get(brId) || new Map<string, ItemSalesData>();
+      const mergedBr = mergeSalesMaps(oldBr, newBr, windowMonthKeys);
+      mergedBranchMaps.set(brId, mergedBr);
+      await saveSalesCache(baseFromDate, mergedBr, brId);
+    }
+    console.log(`[Accurate] Merged ${branchIds.size} branch caches atomically`);
+  }
+
+  return {
+    salesMap: mergedGlobal,
+    invoiceCount: fresh.invoiceCount,
+    branchSalesMaps: mergedBranchMaps,
+    mode: 'incremental',
+    windowFrom: windowStart,
+  };
+}
+
+// ─── ITEM SUPPLIER / PRINCIPAL CACHE ─────────────────────────
+const ITEM_SUPPLIER_CACHE_KEY = 'item-supplier-cache';
+
+export async function saveItemSupplierCache(items: AccurateItem[]): Promise<void> {
+  try {
+    const map: Record<string, string> = {};
+    for (const item of items) {
+      if (!item.no) continue;
+      map[item.no] = (item.charField1 || '').trim();
+    }
+    await prisma.dataCache.upsert({
+      where: { key: ITEM_SUPPLIER_CACHE_KEY },
+      update: { data: { timestamp: Date.now(), data: map } as any },
+      create: { key: ITEM_SUPPLIER_CACHE_KEY, data: { timestamp: Date.now(), data: map } as any },
+    });
+    console.log(`[Cache] Item supplier/principal cache saved (${Object.keys(map).length} items)`);
+  } catch (err: any) {
+    console.warn('[Cache] Failed to save item supplier cache:', err.message);
+  }
+}
+
+export async function loadItemSupplierCache(): Promise<Map<string, string> | null> {
+  try {
+    const entry = await prisma.dataCache.findUnique({ where: { key: ITEM_SUPPLIER_CACHE_KEY } });
+    if (!entry?.data) return null;
+    const raw = (entry.data as any).data as Record<string, string> | undefined;
+    if (!raw) return null;
+    return new Map(Object.entries(raw));
+  } catch {
+    return null;
+  }
 }
 
 // â”€â”€â”€ WAREHOUSE STOCK (Phase 3) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

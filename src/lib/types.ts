@@ -16,6 +16,7 @@ export interface InventoryItem {
     itemNo: string;
     name: string;
     category: string;
+    supplier?: string; // Principal / Supplier dari Accurate charField1
     unit: string;
 
     // Stock

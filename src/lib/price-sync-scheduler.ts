@@ -7,6 +7,7 @@ import {
 } from './accurate';
 import { sendTextMessage, checkSession, WahaConfig } from './waha';
 import { loadBroadcastConfig } from './broadcast-scheduler';
+import { acquireSyncLock, releaseSyncLock } from './sync-lock';
 
 // ─── Config ──────────────────────────────────────────────────
 
@@ -274,11 +275,17 @@ export async function startPriceSyncScheduler(): Promise<void> {
       console.log('[PriceSync] Skipping — previous sync still running');
       return;
     }
+    const lock = acquireSyncLock('price-sync');
+    if (!lock.acquired) {
+      console.log(`[PriceSync] Skipping — Accurate lock held by "${lock.holder}" (${lock.runningMinutes}m)`);
+      return;
+    }
     isSyncing = true;
     try {
       await executePriceSyncJob('scheduled');
     } finally {
       isSyncing = false;
+      releaseSyncLock('price-sync');
     }
   }, {
     timezone: 'Asia/Jakarta',

@@ -24,6 +24,7 @@ const MONTH_NAMES_ID: Record<string, string> = {
 export const MonthlyTrendView: React.FC<MonthlyTrendViewProps> = ({ items }) => {
     const [qtyUnit, setQtyUnit] = useState<QtyUnit>('pcs');
     const [showAll, setShowAll] = useState(true);
+    const [onlyRedStock, setOnlyRedStock] = useState(false);
     const trendItems = showAll ? items : items.filter(i => i.totalSalesQty > 0);
 
     const { search, setSearch, sort, toggleSort, filters, setFilter, clearAll, filtered, activeFilterCount } = useTableControls(
@@ -97,6 +98,23 @@ export const MonthlyTrendView: React.FC<MonthlyTrendViewProps> = ({ items }) => 
         return sum / 2;
     };
 
+    // Helper: get display stock and red-stock status (stock < avg 2 bulan)
+    const getDisplayStock = (item: InventoryItem): number => {
+        const isSakUnit = item.unit.toLowerCase() === 'sak';
+        return (qtyUnit === 'box' && !isSakUnit && item.unitConversion > 1)
+            ? parseFloat((item.stock / item.unitConversion).toFixed(1))
+            : item.stock;
+    };
+
+    const isRedStock = (item: InventoryItem): boolean => {
+        const avg2m = getAvg2m(item);
+        if (avg2m <= 0) return false;
+        return getDisplayStock(item) / avg2m < 1;
+    };
+
+    const redStockCount = sortedItems.filter(isRedStock).length;
+    const displayItems = onlyRedStock ? sortedItems.filter(isRedStock) : sortedItems;
+
     // Get avg2m month labels for header — full month names in Indonesian
     const avg2mLabel = useMemo(() => {
         if (last2MonthIndices.length < 2) return 'Avg 2 Bln';
@@ -114,6 +132,17 @@ export const MonthlyTrendView: React.FC<MonthlyTrendViewProps> = ({ items }) => 
                     <div className="flex items-center justify-between flex-wrap gap-2">
                         <CardTitle>📈 Monthly Sales Trend</CardTitle>
                         <div className="flex items-center gap-3 flex-wrap">
+                            <button
+                                onClick={() => setOnlyRedStock(v => !v)}
+                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                                    onlyRedStock
+                                        ? 'bg-red-100 border-red-400 text-red-700'
+                                        : 'bg-gray-100 border-gray-300 text-gray-600 hover:bg-gray-200'
+                                }`}
+                                title="Filter hanya item dengan kolom Stock berwarna merah (Stock < Avg 2 Bulan)"
+                            >
+                                🔴 Stock Merah ({redStockCount})
+                            </button>
                             <button
                                 onClick={() => setShowAll(v => !v)}
                                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
@@ -137,8 +166,8 @@ export const MonthlyTrendView: React.FC<MonthlyTrendViewProps> = ({ items }) => 
                             { key: 'abcClass', label: 'ABC', options: ['A', 'B', 'C'] },
                         ]}
                         filters={filters} onFilterChange={setFilter}
-                        onClearAll={clearAll} activeFilterCount={activeFilterCount}
-                        totalItems={trendItems.length} filteredItems={filtered.length}
+                        onClearAll={() => { clearAll(); setOnlyRedStock(false); }} activeFilterCount={activeFilterCount + (onlyRedStock ? 1 : 0)}
+                        totalItems={trendItems.length} filteredItems={displayItems.length}
                     />
                     <div className="freeze-table-wrapper" style={{ maxHeight: '600px' }}>
                         <Table className="freeze-table">
@@ -165,7 +194,7 @@ export const MonthlyTrendView: React.FC<MonthlyTrendViewProps> = ({ items }) => 
                                 </tr>
                             </thead>
                             <TableBody>
-                                {sortedItems.map((item, index) => {
+                                {displayItems.map((item, index) => {
                                     const salesData = item.monthlySales.map(m => getQty(m.qty, m.qtyBox, item.unitConversion));
                                     const maxQty = Math.max(...salesData, 1);
                                     // Trend: compare last 3 vs first 3

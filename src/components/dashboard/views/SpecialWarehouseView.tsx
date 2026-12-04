@@ -19,6 +19,7 @@ interface SpecialWarehouseItem {
   subCategory?: string;
   itemNo: string;
   itemName: string;
+  supplier?: string;
   unit: string;
   quantity: number;
   quantityBase: number;  // Qty in base unit (Pcs/Kg)
@@ -83,6 +84,7 @@ export default function SpecialWarehouseView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [selectedSupplier, setSelectedSupplier] = useState('');
   const [sortField, setSortField] = useState<'avgAgingDays' | 'quantity' | 'value'>('avgAgingDays');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [snapshotLoading, setSnapshotLoading] = useState(false);
@@ -134,8 +136,33 @@ export default function SpecialWarehouseView() {
     }
   };
 
+  const supplierOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const i of items) {
+      const sup = (i.supplier || '').trim() || 'Belum Diisi';
+      counts.set(sup, (counts.get(sup) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => {
+        const rank = (s: string) => {
+          const l = s.toLowerCase();
+          if (l === 'belum diisi') return 2;
+          if (l === 'others' || l.startsWith('other')) return 1;
+          return 0;
+        };
+        const ra = rank(a);
+        const rb = rank(b);
+        if (ra !== rb) return ra - rb;
+        return a.localeCompare(b, 'id');
+      })
+      .map(([name, count]) => ({ name, count }));
+  }, [items]);
+
   const displayItems = useMemo(() => {
     let filtered = [...items];
+    if (selectedSupplier) {
+      filtered = filtered.filter(i => ((i.supplier || '').trim() || 'Belum Diisi') === selectedSupplier);
+    }
     if (search) {
       const s = search.toLowerCase();
       filtered = filtered.filter(i => i.itemNo.toLowerCase().includes(s) || i.itemName.toLowerCase().includes(s));
@@ -146,7 +173,7 @@ export default function SpecialWarehouseView() {
       return sortDir === 'desc' ? vb - va : va - vb;
     });
     return filtered;
-  }, [items, search, sortField, sortDir]);
+  }, [items, selectedSupplier, search, sortField, sortDir]);
 
   const toggleSort = (field: typeof sortField) => {
     if (sortField === field) setSortDir(d => d === 'desc' ? 'asc' : 'desc');
@@ -283,7 +310,21 @@ export default function SpecialWarehouseView() {
                   {CATEGORY_CONFIG[activeCategory].icon} Daftar Item — {CATEGORY_CONFIG[activeCategory].label}
                   <Badge variant="outline" className="ml-2">{displayItems.length} item</Badge>
                 </CardTitle>
-                <Input placeholder="🔍 Cari kode/nama..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-60" />
+                <div className="flex items-center gap-2 flex-wrap">
+                  <select
+                    value={selectedSupplier}
+                    onChange={(e) => setSelectedSupplier(e.target.value)}
+                    className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none cursor-pointer max-w-[220px]"
+                  >
+                    <option value="">🏷️ Semua Supplier ({items.length})</option>
+                    {supplierOptions.map(s => (
+                      <option key={s.name} value={s.name}>
+                        {s.name} ({s.count})
+                      </option>
+                    ))}
+                  </select>
+                  <Input placeholder="🔍 Cari kode/nama..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-60" />
+                </div>
               </div>
             </CardHeader>
             <CardContent className="p-0">

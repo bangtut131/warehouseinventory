@@ -437,6 +437,7 @@ export async function GET(request: NextRequest) {
                 itemNo: item.no,
                 name: item.name,
                 category: item.itemType || 'General',
+                supplier: (item.charField1 || '').trim() || 'Belum Diisi',
                 unit,
                 stock: quantity,
                 cost: effectiveCost,

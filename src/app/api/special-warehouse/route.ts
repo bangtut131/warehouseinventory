@@ -96,13 +96,13 @@ export async function GET(request: Request) {
       });
     }
 
-    // 3. Get item names from Accurate (lightweight list call)
-    const itemMaster = new Map<string, { name: string; avgCost: number; unit: string; ratio2: number }>();
+    // 3. Get item names & supplier from Accurate (lightweight list call)
+    const itemMaster = new Map<string, { name: string; avgCost: number; unit: string; ratio2: number; supplier: string }>();
     let itemPage = 1;
     let itemHasMore = true;
     while (itemHasMore) {
       const res = await accurateClient.get('/item/list.do', {
-        params: { fields: 'no,name,averageCost,unitPrice,unit1Name,ratio2', 'sp.page': itemPage, 'sp.pageSize': 100 }
+        params: { fields: 'no,name,averageCost,unitPrice,unit1Name,ratio2,charField1', 'sp.page': itemPage, 'sp.pageSize': 100 }
       });
       const list = res.data?.d || [];
       for (const i of list) {
@@ -111,6 +111,7 @@ export async function GET(request: Request) {
           avgCost: i.averageCost || i.unitPrice || 0,
           unit: i.unit1Name || 'Pcs',
           ratio2: i.ratio2 || 0,
+          supplier: (i.charField1 || '').trim() || 'Belum Diisi',
         });
       }
       itemHasMore = list.length >= 100;
@@ -256,6 +257,7 @@ export async function GET(request: Request) {
           subCategory: wh.subCategory,
           itemNo,
           itemName: info?.name || itemNo,
+          supplier: info?.supplier || 'Belum Diisi',
           unit,
           quantity: qty,
           quantityBase: baseQty,

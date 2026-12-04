@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { prisma } from './prisma';
-import { fetchAllSalesData, fetchAllInventory, fetchWarehouseStock, saveWarehouseStockCache, fetchAllPOOutstanding, syncProgress } from './accurate';
+import { fetchAllSalesDataIncremental, fetchAllInventory, fetchWarehouseStock, saveWarehouseStockCache, saveItemSupplierCache, fetchAllPOOutstanding, syncProgress } from './accurate';
+import { acquireSyncLock, releaseSyncLock } from './sync-lock';
 import { sendTextMessage, checkSession, WahaConfig } from './waha';
 import { loadBroadcastConfig } from './broadcast-scheduler';
 
@@ -146,38 +147,51 @@ async function updateLogEntry(id: number, status: string, message?: string | nul
 
 // ─── Sync execution ─────────────────────────────────────────
 
-const STALE_LOCK_MS = 45 * 60 * 1000;   // 45 minutes — consider isRunning stale
+const STALE_LOCK_MS = 3 * 60 * 60 * 1000; // 3 hours — safe for full sync
 
 /**
- * Execute sync job — simple, single-pass, same approach as Force Sync.
- * No timeout, no retry — just let it run to completion.
- * Cache is written by fetchAllSalesData/fetchAllPOOutstanding internally.
+ * Execute sync job — uses Rolling 3-Month Merge Sync by default (fast ~11-12m, complete data)
+ * with atomic cache writes (never overwrites old cache on error) and shared sync lock.
  */
-export async function executeSyncJob(trigger: 'scheduled' | 'manual' = 'scheduled'): Promise<void> {
+export async function executeSyncJob(trigger: 'scheduled' | 'manual' = 'scheduled', fullSync: boolean = false): Promise<void> {
+    const lockOwner = `inventory-${trigger}`;
+    const lock = acquireSyncLock(lockOwner, STALE_LOCK_MS);
+    if (!lock.acquired) {
+        console.log(`[Scheduler] Skipping ${trigger} sync — locked by "${lock.holder}" (${lock.runningMinutes}m)`);
+        return;
+    }
+
     const config = await loadConfig();
     const start = Date.now();
     const fromDate = new Date(config.fromDate);
     const branchId = config.branchId ?? undefined;
 
-    console.log(`[Scheduler] Starting ${trigger} sync...`);
+    console.log(`[Scheduler] Starting ${trigger} sync (${fullSync ? 'FULL' : '3-month merge'})...`);
     const logId = await createLogEntry(trigger.toUpperCase());
 
     try {
-        // Phase 1+2: Fetch sales data (listing + details + auto-save cache)
+        // Phase 1+2: Fetch sales data (rolling 3-month merge by default, atomic cache save)
         syncProgress.phase = 'listing';
-        syncProgress.message = 'Auto-sync: Mengambil daftar invoice...';
-        const result = await fetchAllSalesData(fromDate, true, branchId);
+        syncProgress.message = fullSync
+            ? 'Auto-sync (Full): Mengambil daftar invoice...'
+            : 'Auto-sync (Merge 3 Bln): Mengambil daftar invoice...';
+        const result = await fetchAllSalesDataIncremental(fromDate, {
+            branchId,
+            fullSync,
+            rollingMonths: 3,
+        });
 
-        // Phase 3: Fetch warehouse stock
+        // Phase 3: Fetch warehouse stock + sync item supplier/principal from Accurate
         syncProgress.phase = 'warehouseStock';
         syncProgress.done = 0;
-        syncProgress.message = 'Auto-sync: Mengambil stock per gudang...';
+        syncProgress.message = 'Auto-sync: Mengambil stock per gudang & data supplier...';
 
         const allItems = await fetchAllInventory();
+        await saveItemSupplierCache(allItems);
         const itemNos = allItems.map(item => item.no).filter(Boolean);
         syncProgress.total = itemNos.length;
 
-        const warehouseStockMap = await fetchWarehouseStock(itemNos, 10, (done, total) => {
+        const warehouseStockMap = await fetchWarehouseStock(itemNos, 6, (done, total) => {
             syncProgress.done = done;
             syncProgress.total = total;
             syncProgress.message = `Auto-sync: Stock gudang ${done}/${total}`;
@@ -207,7 +221,8 @@ export async function executeSyncJob(trigger: 'scheduled' | 'manual' = 'schedule
         syncProgress.message = 'Auto-sync selesai!';
 
         const durationSec = Math.round((Date.now() - start) / 1000);
-        const msg = `Items: ${result.salesMap.size}, Invoices: ${result.invoiceCount}${poItemCount > 0 ? `, PO: ${poItemCount}` : ''} (${durationSec}s)`;
+        const modeLabel = result.mode === 'incremental' ? 'Merge 3 Bln' : 'Full';
+        const msg = `Items: ${result.salesMap.size}, Invoices: ${result.invoiceCount} (${modeLabel})${poItemCount > 0 ? `, PO: ${poItemCount}` : ''} (${durationSec}s)`;
 
         await updateLogEntry(logId, 'SUCCESS', msg);
         console.log(`[Scheduler] Sync completed in ${durationSec}s — ${msg}`);
@@ -236,6 +251,8 @@ export async function executeSyncJob(trigger: 'scheduled' | 'manual' = 'schedule
             durationSec,
             error: err.message,
         });
+    } finally {
+        releaseSyncLock(lockOwner);
     }
 }
 

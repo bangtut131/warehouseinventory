@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { usePageVisibility } from '@/hooks/usePageVisibility';
 import axios from 'axios';
 import { InventoryItem } from '@/lib/types';
@@ -72,12 +72,42 @@ export default function InventoryDashboard() {
     const [activePreset, setActivePreset] = useState<string>('ytd'); // tracks which preset is active
     const [pendingChanges, setPendingChanges] = useState(false); // tracks if filter changed but not applied
 
-    // Branch & warehouse state
+    // Branch, warehouse & supplier state
     const [branches, setBranches] = useState<Branch[]>([]);
     const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
     const [selectedBranch, setSelectedBranch] = useState<string>('');  // '' = all
     const [selectedWarehouse, setSelectedWarehouse] = useState<string>(''); // '' = all
+    const [selectedSupplier, setSelectedSupplier] = useState<string>(''); // '' = all
     const [loadingLocations, setLoadingLocations] = useState(true);
+
+    // Derive sorted unique supplier list with SKU counts from loaded items (synced from Accurate charField1)
+    const supplierOptions = useMemo(() => {
+        const counts = new Map<string, number>();
+        for (const item of items) {
+            const sup = (item.supplier || '').trim() || 'Belum Diisi';
+            counts.set(sup, (counts.get(sup) || 0) + 1);
+        }
+        return Array.from(counts.entries())
+            .sort(([a], [b]) => {
+                const rank = (s: string) => {
+                    const lower = s.toLowerCase();
+                    if (lower === 'belum diisi') return 2;
+                    if (lower === 'others' || lower.startsWith('other')) return 1;
+                    return 0;
+                };
+                const ra = rank(a);
+                const rb = rank(b);
+                if (ra !== rb) return ra - rb;
+                return a.localeCompare(b, 'id');
+            })
+            .map(([name, count]) => ({ name, count }));
+    }, [items]);
+
+    // Filter inventory items by selected supplier (applies across ALL inventory views + export)
+    const filteredItems = useMemo(() => {
+        if (!selectedSupplier) return items;
+        return items.filter(i => ((i.supplier || '').trim() || 'Belum Diisi') === selectedSupplier);
+    }, [items, selectedSupplier]);
 
     // Sync state
     const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
@@ -294,14 +324,14 @@ export default function InventoryDashboard() {
 
     const renderContent = () => {
         switch (activeTab) {
-            case 'dashboard': return <DashboardView items={items} />;
-            case 'rop': return <ROPAnalysisView items={items} />;
-            case 'abc': return <ABCAnalysisView items={items} />;
-            case 'eoq': return <EOQView items={items} />;
-            case 'trends': return <MonthlyTrendView items={items} />;
-            case 'alerts': return <AlertsView items={items} />;
-            case 'overstock': return <OverstockView items={items} />;
-            case 'top': return <TopItemsView items={items} />;
+            case 'dashboard': return <DashboardView items={filteredItems} />;
+            case 'rop': return <ROPAnalysisView items={filteredItems} />;
+            case 'abc': return <ABCAnalysisView items={filteredItems} />;
+            case 'eoq': return <EOQView items={filteredItems} />;
+            case 'trends': return <MonthlyTrendView items={filteredItems} />;
+            case 'alerts': return <AlertsView items={filteredItems} />;
+            case 'overstock': return <OverstockView items={filteredItems} />;
+            case 'top': return <TopItemsView items={filteredItems} />;
             case 'so': return <SOControlView branches={branches} />;
             case 'regional': return <RegionalSOView />;
             case 'sla': return <SLAPengirimanView branches={branches} />;
@@ -311,7 +341,7 @@ export default function InventoryDashboard() {
             case 'special-wh': return <SpecialWarehouseView />;
             case 'settings': return <MasterDataView />;
             case 'general-settings': return <GeneralSettingsView />;
-            default: return <DashboardView items={items} />;
+            default: return <DashboardView items={filteredItems} />;
         }
     };
 
@@ -333,7 +363,9 @@ export default function InventoryDashboard() {
                             }>
                                 {dataSource === 'API' ? '🟢 Data Real (API)' : '🟡 Smart Estimation'}
                             </Badge>
-                            <span className="text-xs text-muted-foreground">{items.length} SKU</span>
+                            <span className="text-xs text-muted-foreground">
+                                {selectedSupplier ? `${filteredItems.length}/${items.length} SKU` : `${items.length} SKU`}
+                            </span>
                             {selectedBranch && (
                                 <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-300">
                                     🏢 {branches.find(b => b.id === parseInt(selectedBranch))?.name || 'Branch'}
@@ -342,6 +374,11 @@ export default function InventoryDashboard() {
                             {selectedWarehouse && (
                                 <Badge variant="outline" className="bg-purple-50 text-purple-700 border-purple-300">
                                     🏭 {warehouses.find(w => w.id === parseInt(selectedWarehouse))?.name || 'Gudang'}
+                                </Badge>
+                            )}
+                            {selectedSupplier && (
+                                <Badge variant="outline" className="bg-teal-50 text-teal-700 border-teal-300">
+                                    🏷️ {selectedSupplier}
                                 </Badge>
                             )}
                         </div>
@@ -379,8 +416,8 @@ export default function InventoryDashboard() {
                             <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => exportAllAnalysis(items)}
-                                disabled={items.length === 0}
+                                onClick={() => exportAllAnalysis(filteredItems)}
+                                disabled={filteredItems.length === 0}
                                 className="flex items-center gap-1.5 border-green-300 text-green-700 hover:bg-green-50"
                             >
                                 📥 Export
@@ -441,6 +478,24 @@ export default function InventoryDashboard() {
                         </select>
                     </div>
                     )}
+
+                    {/* Supplier / Principal Selector (synced from Accurate charField1) */}
+                    <div className="flex items-center gap-2 bg-muted/40 rounded-lg px-3 py-1.5 border">
+                        <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">🏷️ Supplier:</span>
+                        <select
+                            value={selectedSupplier}
+                            onChange={(e) => setSelectedSupplier(e.target.value)}
+                            className="bg-transparent text-sm border-none outline-none cursor-pointer min-w-[160px] max-w-[240px]"
+                            disabled={loading && items.length === 0}
+                        >
+                            <option value="">Semua Supplier ({items.length})</option>
+                            {supplierOptions.map(s => (
+                                <option key={s.name} value={s.name}>
+                                    {s.name} ({s.count})
+                                </option>
+                            ))}
+                        </select>
+                    </div>
 
                     {/* Date Range & Quick Presets */}
                     {hasButton('btn:filter_date') && (

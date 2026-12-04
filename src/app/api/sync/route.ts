@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchAllSalesData, fetchAllInventory, fetchWarehouseStock, saveWarehouseStockCache, fetchAllPOOutstanding, clearSalesCache, syncProgress } from '@/lib/accurate';
+import { fetchAllSalesDataIncremental, fetchAllInventory, fetchWarehouseStock, saveWarehouseStockCache, saveItemSupplierCache, fetchAllPOOutstanding, syncProgress } from '@/lib/accurate';
+import { acquireSyncLock, releaseSyncLock } from '@/lib/sync-lock';
 
 // ─── In-memory sync state ────────────────────────────────────
 interface SyncState {
@@ -55,10 +56,19 @@ export async function GET() {
 
 // ─── POST: Start background sync ─────────────────────────────
 export async function POST(request: NextRequest) {
-    // Don't start if already running
+    // Don't start if already running (check both local state and shared cross-scheduler lock)
     if (syncState.status === 'running') {
         return NextResponse.json(
             { error: 'Sync sudah berjalan', state: syncState },
+            { status: 409 }
+        );
+    }
+
+    const lockOwner = 'inventory-force-sync';
+    const lock = acquireSyncLock(lockOwner);
+    if (!lock.acquired) {
+        return NextResponse.json(
+            { error: `Sync lain (${lock.holder}) sedang berjalan (${lock.runningMinutes}m). Tunggu hingga selesai.`, state: syncState },
             { status: 409 }
         );
     }
@@ -69,6 +79,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json().catch(() => ({}));
     const fromDate = body.from ? new Date(body.from) : new Date(2025, 0, 1);
     const branchId = body.branch ? parseInt(body.branch) : undefined;
+    const fullSync = body.fullSync === true;
 
     // Reset progress tracker
     syncProgress.phase = '';
@@ -81,27 +92,32 @@ export async function POST(request: NextRequest) {
         status: 'running',
         progress: 0,
         phase: 'starting',
-        message: `Memulai sync dari Accurate API...${branchId ? ` (Branch ${branchId})` : ''}`,
+        message: `Memulai ${fullSync ? 'Full Sync' : 'Sync (Merge 3 Bln)'} dari Accurate API...${branchId ? ` (Branch ${branchId})` : ''}`,
         startedAt: Date.now(),
     };
 
     // Start background sync (don't await — fire and forget)
     (async () => {
         try {
-            // Phase 1+2: Fetch sales data (listing + details)
-            const result = await fetchAllSalesData(fromDate, true, branchId);
+            // Phase 1+2: Fetch sales data (rolling 3-month merge by default, atomic cache save)
+            const result = await fetchAllSalesDataIncremental(fromDate, {
+                branchId,
+                fullSync,
+                rollingMonths: 3,
+            });
 
-            // Phase 3: Fetch warehouse stock for all items
+            // Phase 3: Fetch warehouse stock + sync supplier/principal from Accurate
             syncProgress.phase = 'warehouseStock';
             syncProgress.done = 0;
-            syncProgress.message = 'Mengambil stock per gudang...';
+            syncProgress.message = 'Mengambil stock per gudang & data supplier...';
 
             // Get all item numbers from inventory list
             const allItems = await fetchAllInventory();
+            await saveItemSupplierCache(allItems);
             const itemNos = allItems.map(item => item.no).filter(Boolean);
             syncProgress.total = itemNos.length;
 
-            const warehouseStockMap = await fetchWarehouseStock(itemNos, 10, (done, total) => {
+            const warehouseStockMap = await fetchWarehouseStock(itemNos, 6, (done, total) => {
                 syncProgress.done = done;
                 syncProgress.total = total;
                 syncProgress.message = `Stock gudang: ${done}/${total} items`;
@@ -143,11 +159,12 @@ export async function POST(request: NextRequest) {
             syncProgress.phase = 'done';
             syncProgress.message = 'Selesai!';
 
+            const modeLabel = result.mode === 'incremental' ? 'Merge 3 Bln' : 'Full';
             syncState = {
                 status: 'done',
                 progress: 100,
                 phase: 'done',
-                message: `Selesai! ${result.salesMap.size} item, ${result.invoiceCount} invoice, stock ${warehouseStockMap.size} gudang${poItemCount > 0 ? `, ${poItemCount} PO outstanding` : ''}`,
+                message: `Selesai (${modeLabel})! ${result.salesMap.size} item, ${result.invoiceCount} invoice, stock ${warehouseStockMap.size} gudang${poItemCount > 0 ? `, ${poItemCount} PO outstanding` : ''}`,
                 startedAt: syncState.startedAt,
                 completedAt: Date.now(),
                 elapsedSec: syncState.startedAt ? Math.round((Date.now() - syncState.startedAt) / 1000) : 0,
@@ -163,6 +180,8 @@ export async function POST(request: NextRequest) {
                 startedAt: syncState.startedAt,
                 error: err.message,
             };
+        } finally {
+            releaseSyncLock(lockOwner);
         }
     })();
 
