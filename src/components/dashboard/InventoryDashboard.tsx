@@ -109,8 +109,9 @@ export default function InventoryDashboard() {
         return items.filter(i => ((i.supplier || '').trim() || 'Belum Diisi') === selectedSupplier);
     }, [items, selectedSupplier]);
 
-    // Sync state
+    // Sync & export state
     const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+    const [exporting, setExporting] = useState(false);
     const pollRef = useRef<NodeJS.Timeout | null>(null);
 
     // ─── Fetch branch & warehouse lists ──────────────────────────
@@ -416,11 +417,28 @@ export default function InventoryDashboard() {
                             <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => exportAllAnalysis(filteredItems)}
-                                disabled={filteredItems.length === 0}
+                                onClick={async () => {
+                                    setExporting(true);
+                                    try {
+                                        await exportAllAnalysis(filteredItems, {
+                                            branchName: selectedBranch
+                                                ? branches.find(b => b.id === parseInt(selectedBranch))?.name
+                                                : undefined,
+                                            warehouseName: selectedWarehouse
+                                                ? warehouses.find(w => w.id === parseInt(selectedWarehouse))?.name
+                                                : undefined,
+                                            supplierName: selectedSupplier || undefined,
+                                            fromDate,
+                                            toDate,
+                                        });
+                                    } finally {
+                                        setExporting(false);
+                                    }
+                                }}
+                                disabled={filteredItems.length === 0 || exporting}
                                 className="flex items-center gap-1.5 border-green-300 text-green-700 hover:bg-green-50"
                             >
-                                📥 Export
+                                {exporting ? '⏳ Exporting...' : '📥 Export'}
                             </Button>
                         )}
                         <Button
