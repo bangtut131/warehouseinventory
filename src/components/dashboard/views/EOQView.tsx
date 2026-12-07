@@ -129,6 +129,7 @@ export const EOQView: React.FC<EOQViewProps> = ({ items }) => {
                                     <SortableHead label="EOQ" sortKey="eoq" sort={sort} onSort={toggleSort} className="text-white text-right bg-indigo-800" />
                                     <SortableHead label="Orders/Thn" sortKey="_orders" sort={sort} onSort={toggleSort} className="text-white text-right" />
                                     <SortableHead label="Stock" sortKey="stock" sort={sort} onSort={toggleSort} className="text-white text-right" />
+                                    <SortableHead label="Bisa Dijual" sortKey="availableToSell" sort={sort} onSort={toggleSort} className="text-white text-right bg-indigo-700" />
                                     <SortableHead label="PO Outst." sortKey="poOutstanding" sort={sort} onSort={toggleSort} className="text-white text-right" />
                                     <SortableHead label="ROP" sortKey="reorderPoint" sort={sort} onSort={toggleSort} className="text-white text-right" />
                                     <SortableHead label="Saran Order" sortKey="suggestedOrder" sort={sort} onSort={toggleSort} className="text-white text-right bg-indigo-800" />
@@ -153,6 +154,12 @@ export const EOQView: React.FC<EOQViewProps> = ({ items }) => {
                                             <TableCell className="text-right font-bold text-indigo-700 bg-indigo-50">{fq(item.eoq, item)}</TableCell>
                                             <TableCell className="text-right">{ordersPerYear}</TableCell>
                                             <TableCell className="text-right">{fq(item.stock, item)}</TableCell>
+                                            <TableCell
+                                                className={`text-right font-bold ${(item.availableToSell ?? item.stock) < 0 ? 'text-red-600 bg-red-50' : (item.soBookedQty || 0) > 0 ? 'text-teal-700' : 'text-gray-700'}`}
+                                                title={(item.soBookedQty || 0) > 0 ? `Stock (${fq(item.stock, item)}) - SO Approved (${fq(item.soBookedQty || 0, item)})` : 'Tidak ada SO Approved belum DO'}
+                                            >
+                                                {fq(item.availableToSell ?? item.stock, item)}
+                                            </TableCell>
                                             <TableCell className={`text-right font-medium ${item.poOutstanding > 0 ? 'text-purple-700' : 'text-gray-400'}`}>
                                                 {item.poOutstanding > 0 ? `+${fq(item.poOutstanding, item)}` : '-'}
                                             </TableCell>

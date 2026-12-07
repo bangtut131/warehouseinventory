@@ -1,6 +1,6 @@
 import cron from 'node-cron';
 import { prisma } from './prisma';
-import { fetchAllSalesDataIncremental, fetchAllInventory, fetchWarehouseStock, saveWarehouseStockCache, saveItemSupplierCache, fetchAllPOOutstanding, syncProgress } from './accurate';
+import { fetchAllSalesDataIncremental, fetchAllInventory, fetchWarehouseStock, saveWarehouseStockCache, saveItemSupplierCache, fetchAllPOOutstanding, fetchSOBookedData, syncProgress } from './accurate';
 import { acquireSyncLock, releaseSyncLock } from './sync-lock';
 import { sendTextMessage, checkSession, WahaConfig } from './waha';
 import { loadBroadcastConfig } from './broadcast-scheduler';
@@ -215,6 +215,15 @@ export async function executeSyncJob(trigger: 'scheduled' | 'manual' = 'schedule
             poItemCount = poResult.poMap.size;
         } catch (poErr: any) {
             console.warn('[Scheduler] PO Outstanding fetch failed (non-critical):', poErr.message);
+        }
+
+        // Phase 4b: Fetch SO Approved (belum DO) for Stock Bisa Dijual (non-critical)
+        try {
+            syncProgress.message = 'Auto-sync: Mengambil SO Approved (Stock Bisa Dijual)...';
+            const soBooked = await fetchSOBookedData(branchId);
+            console.log(`[Scheduler] SO Booked refreshed: ${soBooked.bookedMap.size} items from ${soBooked.soCount} pending SOs`);
+        } catch (soErr: any) {
+            console.warn('[Scheduler] SO Booked fetch failed (non-critical):', soErr.message);
         }
 
         syncProgress.phase = 'done';

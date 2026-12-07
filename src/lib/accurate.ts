@@ -1755,6 +1755,9 @@ async function fetchSODetail(soId: number, maxRetries = 3): Promise<SOData | nul
             shipQuantity: shipped,
             outstanding: Math.max(0, qty - shipped),
             unitName: resolvedUnit,
+            unitRatio: di.unitRatio || 1,
+            warehouseId: di.warehouseId || di.warehouse?.id || undefined,
+            warehouseName: di.warehouse?.name || '',
             unitPrice: di.unitPrice || 0,
             totalPrice: di.totalPrice || 0,
           };
@@ -1797,6 +1800,7 @@ async function fetchSODetail(soId: number, maxRetries = 3): Promise<SOData | nul
           shipCity: isOnlineCustomer ? 'Online' : normalizeCity(rawCity),
           shipProvince: isOnlineCustomer ? 'Online' : normalizeProvince(rawProvince),
           statusName: d.statusName || '',
+          approvalStatus: d.approvalStatus || '',
           detailItems,
           totalOutstanding,
         };
@@ -1847,7 +1851,7 @@ async function fetchSODetailsInBatch(
 }
 
 /**
- * Save SO cache to DB.
+ * Save SO cache to DB (and refresh so-booked-cache if approvalStatus is present).
  */
 export async function saveSOCache(soData: SOData[]): Promise<void> {
   try {
@@ -1858,9 +1862,114 @@ export async function saveSOCache(soData: SOData[]): Promise<void> {
       create: { key: SO_CACHE_KEY, data: cached as any },
     });
     console.log(`[Cache] SO data saved (${soData.length} SOs)`);
+
+    // Also refresh SO booked cache when SO list contains approvalStatus data
+    if (soData.some(so => !!so.approvalStatus)) {
+      const bookedMap = buildSOBookedMapFromSOs(soData);
+      await saveSOBookedCache(bookedMap);
+    }
   } catch (err: any) {
     console.warn(`[Cache] Failed to save SO cache:`, err.message);
   }
+}
+
+// ─── SO BOOKED (Stock Bisa Dijual = Stock - SO Approved belum DO) ──
+
+const SO_BOOKED_CACHE_KEY = 'so-booked-cache';
+
+export interface SOBookedEntry {
+  total: number;                      // Total qty booked in base unit across all warehouses
+  byWarehouse: Record<number, number>; // Qty booked in base unit per warehouseId
+}
+
+export type SOBookedMap = Map<string, SOBookedEntry>;
+
+const PENDING_DO_STATUSES = ['menunggu diproses', 'sebagian diproses'];
+
+/**
+ * Aggregate approved pending-DO SO quantities (in base unit) per itemNo and per warehouseId.
+ * Only counts SOs with approvalStatus === 'APPROVED' and statusName in ['Menunggu diproses', 'Sebagian diproses'].
+ */
+export function buildSOBookedMapFromSOs(soList: SOData[]): SOBookedMap {
+  const map: SOBookedMap = new Map();
+  for (const so of soList) {
+    const appr = (so.approvalStatus || '').toUpperCase().trim();
+    const status = (so.statusName || '').toLowerCase().trim();
+    if (appr !== 'APPROVED') continue;
+    if (!PENDING_DO_STATUSES.includes(status)) continue;
+
+    for (const di of so.detailItems || []) {
+      const itemNo = di.itemNo;
+      if (!itemNo) continue;
+      const outstanding = Math.max(0, (di.quantity || 0) - (di.shipQuantity || 0));
+      if (outstanding <= 0) continue;
+
+      const ratio = di.unitRatio && di.unitRatio > 0 ? di.unitRatio : 1;
+      const bookedBase = outstanding * ratio;
+
+      let entry = map.get(itemNo);
+      if (!entry) {
+        entry = { total: 0, byWarehouse: {} };
+        map.set(itemNo, entry);
+      }
+      entry.total += bookedBase;
+      if (di.warehouseId) {
+        entry.byWarehouse[di.warehouseId] = (entry.byWarehouse[di.warehouseId] || 0) + bookedBase;
+      }
+    }
+  }
+  return map;
+}
+
+export async function saveSOBookedCache(bookedMap: SOBookedMap): Promise<void> {
+  try {
+    const data: Record<string, SOBookedEntry> = {};
+    bookedMap.forEach((val, key) => {
+      data[key] = val;
+    });
+    await prisma.dataCache.upsert({
+      where: { key: SO_BOOKED_CACHE_KEY },
+      update: { data: { timestamp: Date.now(), data } as any },
+      create: { key: SO_BOOKED_CACHE_KEY, data: { timestamp: Date.now(), data } as any },
+    });
+    console.log(`[Cache] SO booked cache saved (${bookedMap.size} items)`);
+  } catch (err: any) {
+    console.warn('[Cache] Failed to save SO booked cache:', err.message);
+  }
+}
+
+export async function loadSOBookedCache(): Promise<SOBookedMap | null> {
+  try {
+    const entry = await prisma.dataCache.findUnique({ where: { key: SO_BOOKED_CACHE_KEY } });
+    if (!entry?.data) return null;
+    const raw = (entry.data as any).data as Record<string, SOBookedEntry> | undefined;
+    if (!raw) return null;
+    return new Map(Object.entries(raw));
+  } catch (err: any) {
+    console.warn('[Cache] Failed to load SO booked cache:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Lightweight fetch of ONLY pending-DO SOs ('Menunggu diproses' & 'Sebagian diproses')
+ * to refresh SO booked quantities per item & per warehouse for "Stock Bisa Dijual".
+ */
+export async function fetchSOBookedData(
+  branchId?: number
+): Promise<{ bookedMap: SOBookedMap; soCount: number }> {
+  // Look back 6 months for any open pending-DO SOs
+  const sixMonthsAgo = new Date();
+  sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
+  const fromDate = `${String(sixMonthsAgo.getDate()).padStart(2, '0')}/${String(sixMonthsAgo.getMonth() + 1).padStart(2, '0')}/${sixMonthsAgo.getFullYear()}`;
+
+  const pendingList = await fetchSOList(branchId, fromDate, undefined, ['Menunggu diproses', 'Sebagian diproses']);
+  console.log(`[Accurate] SO Booked: ${pendingList.length} pending-DO SOs found`);
+
+  const { successes } = await fetchSODetailsInBatch(pendingList, 6);
+  const bookedMap = buildSOBookedMapFromSOs(successes);
+  await saveSOBookedCache(bookedMap);
+  return { bookedMap, soCount: successes.length };
 }
 
 /**

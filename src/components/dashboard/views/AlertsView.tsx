@@ -73,6 +73,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({ items }) => {
                                             <SortableHead label="Kode" sortKey="itemNo" sort={critical.sort} onSort={critical.toggleSort} className="text-white freeze-col-1 bg-red-600" />
                                             <SortableHead label="Nama Barang" sortKey="name" sort={critical.sort} onSort={critical.toggleSort} className="text-white freeze-col-2 bg-red-600" />
                                             <SortableHead label="Stock" sortKey="stock" sort={critical.sort} onSort={critical.toggleSort} className="text-white text-right freeze-col-3 bg-red-600" />
+                                            <SortableHead label="Bisa Dijual" sortKey="availableToSell" sort={critical.sort} onSort={critical.toggleSort} className="text-white text-right bg-red-700" />
                                             <SortableHead label="Safety" sortKey="safetyStock" sort={critical.sort} onSort={critical.toggleSort} className="text-white text-right" />
                                             <SortableHead label="PO Outst." sortKey="poOutstanding" sort={critical.sort} onSort={critical.toggleSort} className="text-white text-right" />
                                             <th className="h-12 px-4 text-white font-bold text-right">Net Shortage</th>
@@ -86,6 +87,12 @@ export const AlertsView: React.FC<AlertsViewProps> = ({ items }) => {
                                                 <TableCell className="font-medium text-blue-600 freeze-col-1">{item.itemNo}</TableCell>
                                                 <TableCell className="max-w-[250px] truncate freeze-col-2" title={item.name}>{item.name}</TableCell>
                                                 <TableCell className="text-right font-bold text-red-600 freeze-col-3">{fq(item.stock, item)} {getUnitLabel(item, qtyUnit)}</TableCell>
+                                                <TableCell
+                                                    className={`text-right font-bold ${(item.availableToSell ?? item.stock) < 0 ? 'text-red-700 bg-red-100' : (item.soBookedQty || 0) > 0 ? 'text-teal-700' : 'text-gray-700'}`}
+                                                    title={(item.soBookedQty || 0) > 0 ? `Stock (${fq(item.stock, item)}) - SO Approved (${fq(item.soBookedQty || 0, item)})` : 'Tidak ada SO Approved belum DO'}
+                                                >
+                                                    {fq(item.availableToSell ?? item.stock, item)}
+                                                </TableCell>
                                                 <TableCell className="text-right">{fq(item.safetyStock, item)}</TableCell>
                                                 <TableCell className={`text-right font-medium ${item.poOutstanding > 0 ? 'text-purple-700' : 'text-gray-400'}`}>
                                                     {item.poOutstanding > 0 ? `+${fq(item.poOutstanding, item)}` : '-'}
@@ -136,6 +143,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({ items }) => {
                                             <SortableHead label="Kode" sortKey="itemNo" sort={reord.sort} onSort={reord.toggleSort} className="text-white freeze-col-1 bg-orange-500" />
                                             <SortableHead label="Nama Barang" sortKey="name" sort={reord.sort} onSort={reord.toggleSort} className="text-white freeze-col-2 bg-orange-500" />
                                             <SortableHead label="Stock" sortKey="stock" sort={reord.sort} onSort={reord.toggleSort} className="text-white text-right freeze-col-3 bg-orange-500" />
+                                            <SortableHead label="Bisa Dijual" sortKey="availableToSell" sort={reord.sort} onSort={reord.toggleSort} className="text-white text-right bg-orange-600" />
                                             <SortableHead label="ROP" sortKey="reorderPoint" sort={reord.sort} onSort={reord.toggleSort} className="text-white text-right" />
                                             <SortableHead label="PO Outst." sortKey="poOutstanding" sort={reord.sort} onSort={reord.toggleSort} className="text-white text-right" />
                                             <SortableHead label="Saran Order" sortKey="suggestedOrder" sort={reord.sort} onSort={reord.toggleSort} className="text-white text-right" />
@@ -149,6 +157,12 @@ export const AlertsView: React.FC<AlertsViewProps> = ({ items }) => {
                                                 <TableCell className="font-medium text-blue-600 freeze-col-1">{item.itemNo}</TableCell>
                                                 <TableCell className="max-w-[250px] truncate freeze-col-2" title={item.name}>{item.name}</TableCell>
                                                 <TableCell className="text-right font-bold text-orange-600 freeze-col-3">{fq(item.stock, item)} {getUnitLabel(item, qtyUnit)}</TableCell>
+                                                <TableCell
+                                                    className={`text-right font-bold ${(item.availableToSell ?? item.stock) < 0 ? 'text-red-600 bg-red-50' : (item.soBookedQty || 0) > 0 ? 'text-teal-700' : 'text-gray-700'}`}
+                                                    title={(item.soBookedQty || 0) > 0 ? `Stock (${fq(item.stock, item)}) - SO Approved (${fq(item.soBookedQty || 0, item)})` : 'Tidak ada SO Approved belum DO'}
+                                                >
+                                                    {fq(item.availableToSell ?? item.stock, item)}
+                                                </TableCell>
                                                 <TableCell className="text-right">{fq(item.reorderPoint, item)}</TableCell>
                                                 <TableCell className={`text-right font-medium ${item.poOutstanding > 0 ? 'text-purple-700' : 'text-gray-400'}`}>
                                                     {item.poOutstanding > 0 ? `+${fq(item.poOutstanding, item)}` : '-'}

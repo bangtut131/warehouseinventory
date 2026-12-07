@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchAllInventory, loadSalesCache, loadWarehouseStockCache, loadPOCache, AccurateItem, ItemSalesData } from '@/lib/accurate';
+import { fetchAllInventory, loadSalesCache, loadWarehouseStockCache, loadPOCache, loadSOBookedCache, AccurateItem, ItemSalesData, SOBookedMap } from '@/lib/accurate';
 import { InventoryItem, MonthlySales } from '@/lib/types';
 import { prisma } from '@/lib/prisma';
 
@@ -211,6 +211,17 @@ export async function GET(request: NextRequest) {
             }
         } catch (err: any) {
             console.log('[API] PO cache read failed:', err.message);
+        }
+
+        // 3c2. Load SO Booked cache (Approved SOs not yet processed to DO — per warehouse & global)
+        let soBookedMap: SOBookedMap | null = null;
+        try {
+            soBookedMap = await loadSOBookedCache();
+            if (soBookedMap && soBookedMap.size > 0) {
+                console.log(`[API] Got SO booked data for ${soBookedMap.size} items`);
+            }
+        } catch (err: any) {
+            console.log('[API] SO booked cache read failed:', err.message);
         }
 
         // 3d. Load ProductMaster for conversion settings
@@ -432,6 +443,18 @@ export async function GET(request: NextRequest) {
 
 
 
+            // ── Stock Bisa Dijual (Available to Sell) ──
+            // Stock (all or selected warehouse) minus Approved SOs not yet processed to DO.
+            // Keeps negative values so user can monitor & cross-check oversold items.
+            const soBookedEntry = soBookedMap?.get(item.no);
+            const rawSoBooked = soBookedEntry
+                ? (warehouseId ? (soBookedEntry.byWarehouse[warehouseId] || 0) : soBookedEntry.total)
+                : 0;
+            const soBookedQty = (isBulkUnit && sakConversion > 0)
+                ? parseFloat((rawSoBooked / sakConversion).toFixed(2))
+                : parseFloat(rawSoBooked.toFixed(2));
+            const availableToSell = parseFloat((quantity - soBookedQty).toFixed(2));
+
             return {
                 id: item.id.toString(),
                 itemNo: item.no,
@@ -440,6 +463,8 @@ export async function GET(request: NextRequest) {
                 supplier: (item.charField1 || '').trim() || 'Belum Diisi',
                 unit,
                 stock: quantity,
+                soBookedQty,
+                availableToSell,
                 cost: effectiveCost,
                 price,
                 reorderPoint,

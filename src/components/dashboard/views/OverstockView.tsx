@@ -83,6 +83,7 @@ export const OverstockView: React.FC<OverstockViewProps> = ({ items }) => {
                                     <SortableHead label="Kode" sortKey="itemNo" sort={sort} onSort={toggleSort} className="text-white freeze-col-2 bg-blue-600" />
                                     <SortableHead label="Nama Barang" sortKey="name" sort={sort} onSort={toggleSort} className="text-white freeze-col-3 bg-blue-600" />
                                     <SortableHead label="Stock" sortKey="stock" sort={sort} onSort={toggleSort} className="text-white text-right" />
+                                    <SortableHead label="Bisa Dijual" sortKey="availableToSell" sort={sort} onSort={toggleSort} className="text-white text-right bg-blue-700" />
                                     <SortableHead label="Max" sortKey="maxStock" sort={sort} onSort={toggleSort} className="text-white text-right" />
                                     <th className="h-12 px-4 text-white font-bold text-right">Excess</th>
                                     <SortableHead label="DoS" sortKey="daysOfSupply" sort={sort} onSort={toggleSort} className="text-white text-right" />
@@ -106,6 +107,12 @@ export const OverstockView: React.FC<OverstockViewProps> = ({ items }) => {
                                             <TableCell className="font-medium text-blue-600 freeze-col-2">{item.itemNo}</TableCell>
                                             <TableCell className="max-w-[200px] truncate freeze-col-3" title={item.name}>{item.name}</TableCell>
                                             <TableCell className="text-right font-bold">{fq(item.stock, item)}</TableCell>
+                                            <TableCell
+                                                className={`text-right font-bold ${(item.availableToSell ?? item.stock) < 0 ? 'text-red-600 bg-red-50' : (item.soBookedQty || 0) > 0 ? 'text-teal-700' : 'text-gray-700'}`}
+                                                title={(item.soBookedQty || 0) > 0 ? `Stock (${fq(item.stock, item)}) - SO Approved (${fq(item.soBookedQty || 0, item)})` : 'Tidak ada SO Approved belum DO'}
+                                            >
+                                                {fq(item.availableToSell ?? item.stock, item)}
+                                            </TableCell>
                                             <TableCell className="text-right">{fq(item.maxStock, item)}</TableCell>
                                             <TableCell className="text-right text-red-600 font-bold">{excess > 0 ? `+${fq(excess, item)}` : '-'}</TableCell>
                                             <TableCell className="text-right">{isFinite(item.daysOfSupply) ? `${Math.min(Math.round(item.daysOfSupply), 99999)} d` : '∞'}</TableCell>

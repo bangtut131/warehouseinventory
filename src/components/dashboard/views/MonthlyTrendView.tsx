@@ -188,6 +188,12 @@ export const MonthlyTrendView: React.FC<MonthlyTrendViewProps> = ({ items }) => 
                                         sort={sort} onSort={toggleSort}
                                         className="text-white text-right bg-emerald-800"
                                     />
+                                    <SortableHead
+                                        label="Bisa Dijual"
+                                        sortKey="availableToSell"
+                                        sort={sort} onSort={toggleSort}
+                                        className="text-white text-right bg-teal-700"
+                                    />
                                     <th className="h-12 px-2 text-white font-bold text-center text-xs min-w-[90px] bg-amber-600">
                                         {avg2mLabel}
                                     </th>
@@ -243,6 +249,25 @@ export const MonthlyTrendView: React.FC<MonthlyTrendViewProps> = ({ items }) => 
                                                     {fmtNum(displayStock)}
                                                 </span>
                                             </TableCell>
+                                            {/* Stock Bisa Dijual column */}
+                                            {(() => {
+                                                const rawAvail = item.availableToSell ?? item.stock;
+                                                const dispAvail = (qtyUnit === 'box' && !isSakUnit && item.unitConversion > 1)
+                                                    ? parseFloat((rawAvail / item.unitConversion).toFixed(1))
+                                                    : rawAvail;
+                                                const rawBooked = item.soBookedQty || 0;
+                                                const dispBooked = (qtyUnit === 'box' && !isSakUnit && item.unitConversion > 1)
+                                                    ? parseFloat((rawBooked / item.unitConversion).toFixed(1))
+                                                    : rawBooked;
+                                                return (
+                                                    <TableCell
+                                                        className={`text-right text-xs font-semibold ${dispAvail < 0 ? 'text-red-600 bg-red-50 font-bold' : rawBooked > 0 ? 'text-teal-700' : 'text-gray-700'}`}
+                                                        title={rawBooked > 0 ? `Stock (${fmtNum(displayStock)}) - SO Approved (${fmtNum(dispBooked)})` : 'Tidak ada SO Approved belum DO'}
+                                                    >
+                                                        {dispAvail === 0 ? '0' : fmtNum(dispAvail)}
+                                                    </TableCell>
+                                                );
+                                            })()}
                                             {/* Avg 2 bulan column — far right */}
                                             <TableCell className="text-center text-xs font-bold bg-amber-50">
                                                 {fmtNum(avg2m)}

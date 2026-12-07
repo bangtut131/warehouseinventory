@@ -21,6 +21,8 @@ export interface InventoryItem {
 
     // Stock
     stock: number;
+    soBookedQty?: number;     // Qty SO Approved yang belum diproses DO (per gudang jika dipilih)
+    availableToSell?: number; // Stock Bisa Dijual = stock - soBookedQty (bisa minus untuk kontrol)
     cost: number;    // Unit cost (HPP)
     price: number;   // Selling price
 
@@ -95,6 +97,9 @@ export interface SODetailItem {
     shipQuantity: number;    // Qty processed/shipped
     outstanding: number;     // quantity - shipQuantity
     unitName: string;
+    unitRatio?: number;      // Conversion ratio to base unit (from Accurate SO detail)
+    warehouseId?: number;    // Gudang spesifik di baris SO
+    warehouseName?: string;  // Nama gudang di baris SO
     unitPrice: number;
     totalPrice: number;
     stock?: number;          // Current stock (joined from inventory)
@@ -126,6 +131,7 @@ export interface SOData {
     cluster?: string;
     subCluster?: string;
     statusName: string;      // Diajukan / Menunggu diproses / Terproses
+    approvalStatus?: string; // APPROVED / WAITING / REJECTED
     deliveryStatus?: string; // Status pengiriman DO: Dikirim / Difaktur / Difaktur Sebagian / Ditolak / Diajukan / Draf / Belum dikirim
     doNumberText?: string;   // DO numbers mapping (comma separated)
     detailItems: SODetailItem[];

@@ -418,6 +418,7 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 })),
                 { header: 'Total Terjual', key: 'totalSalesQty', width: 14, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0F766E' },
                 { header: 'Stock', key: 'stock', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '064E3B' },
+                { header: 'Bisa Dijual', key: 'availableToSell', width: 14, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0D9488' },
                 { header: avg2mLabel, key: 'avg2m', width: 18, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: 'D97706' },
                 { header: 'Status Stock', key: 'stockFlag', width: 18, align: 'center', headerFill: 'B45309' },
             ];
@@ -446,6 +447,7 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                     trend,
                     totalSalesQty: round1(item.totalSalesQty),
                     stock: round1(item.stock),
+                    availableToSell: round1(item.availableToSell ?? item.stock),
                     avg2m,
                     stockFlag,
                     _stockRatio: stockRatio,
@@ -457,8 +459,9 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
             });
 
             const stockColIndex = 6 + monthHeaders.length + 2; // 1-based: 6 fixed + months + totalSalesQty + stock
-            const avgColIndex = stockColIndex + 1;
-            const flagColIndex = stockColIndex + 2;
+            const availColIndex = stockColIndex + 1;
+            const avgColIndex = stockColIndex + 2;
+            const flagColIndex = stockColIndex + 3;
 
             createStyledSheet({
                 wb,
@@ -469,7 +472,7 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 freezeCols: 3,
                 columns,
                 rows,
-                sumKeys: [...monthHeaders.map((_, idx) => `m_${idx}`), 'totalSalesQty', 'stock', 'avg2m'],
+                sumKeys: [...monthHeaders.map((_, idx) => `m_${idx}`), 'totalSalesQty', 'stock', 'availableToSell', 'avg2m'],
                 onRowStyled: (row, data) => {
                     // Highlight last 2 months softly
                     last2Indices.forEach(mIdx => {
@@ -488,6 +491,15 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                         stockCell.font = { name: FONT_FAMILY, size: 10, bold: true, color: { argb: 'FFC2410C' } };
                     } else {
                         stockCell.font = { name: FONT_FAMILY, size: 10, bold: true, color: { argb: 'FF0F172A' } };
+                    }
+
+                    // Bisa Dijual cell — red bold if negative (oversold control)
+                    const availCell = row.getCell(availColIndex);
+                    if ((data.availableToSell as number) < 0) {
+                        availCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+                        availCell.font = { name: FONT_FAMILY, size: 10, bold: true, color: { argb: 'FFB91C1C' } };
+                    } else {
+                        availCell.font = { name: FONT_FAMILY, size: 10, bold: true, color: { argb: 'FF0F766E' } };
                     }
 
                     // Avg 2 Bln warm amber highlight
@@ -511,6 +523,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
             supplier: (item.supplier || '').trim() || 'Belum Diisi',
             category: item.category,
             stock: round1(item.stock),
+            soBooked: round1(item.soBookedQty || 0),
+            availableToSell: round1(item.availableToSell ?? item.stock),
             unit: item.unit,
             price: round0(item.price),
             cost: round0(item.cost),
@@ -551,6 +565,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Supplier', key: 'supplier', width: 24, align: 'left' },
                 { header: 'Kategori', key: 'category', width: 14, align: 'center' },
                 { header: 'Stock', key: 'stock', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
+                { header: 'SO Approved', key: 'soBooked', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0F766E' },
+                { header: 'Bisa Dijual', key: 'availableToSell', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0D9488' },
                 { header: 'Unit', key: 'unit', width: 8, align: 'center' },
                 { header: 'Harga Jual', key: 'price', width: 15, align: 'right', numFmt: NUM_FMT_IDR },
                 { header: 'Harga Pokok', key: 'cost', width: 15, align: 'right', numFmt: NUM_FMT_IDR },
@@ -577,10 +593,15 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Total Revenue', key: 'revenue', width: 18, align: 'right', numFmt: NUM_FMT_IDR },
             ],
             rows,
-            sumKeys: ['stock', 'stockValue', 'poOutstanding', 'netShortage', 'suggestedOrder', 'totalSalesQty', 'revenue'],
+            sumKeys: ['stock', 'soBooked', 'availableToSell', 'stockValue', 'poOutstanding', 'netShortage', 'suggestedOrder', 'totalSalesQty', 'revenue'],
             onRowStyled: (row, data) => {
-                styleStatusCell(row.getCell(22), data.status);
-                styleAbcCell(row.getCell(23), data.abcClass);
+                if ((data.availableToSell as number) < 0) {
+                    const c = row.getCell(8);
+                    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+                    c.font = { name: FONT_FAMILY, size: 10, bold: true, color: { argb: 'FFB91C1C' } };
+                }
+                styleStatusCell(row.getCell(24), data.status);
+                styleAbcCell(row.getCell(25), data.abcClass);
             },
         });
     }
@@ -596,6 +617,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 name: item.name,
                 supplier: (item.supplier || '').trim() || 'Belum Diisi',
                 stock: round1(item.stock),
+                soBooked: round1(item.soBookedQty || 0),
+                availableToSell: round1(item.availableToSell ?? item.stock),
                 unit: item.unit,
                 rop: round1(item.reorderPoint),
                 safety: round1(item.safetyStock),
@@ -621,6 +644,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Nama Barang', key: 'name', width: 34, align: 'left' },
                 { header: 'Supplier', key: 'supplier', width: 24, align: 'left' },
                 { header: 'Stock', key: 'stock', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
+                { header: 'SO Approved', key: 'soBooked', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0F766E' },
+                { header: 'Bisa Dijual', key: 'availableToSell', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0D9488' },
                 { header: 'Unit', key: 'unit', width: 8, align: 'center' },
                 { header: 'ROP', key: 'rop', width: 10, align: 'right', numFmt: NUM_FMT_DEC1 },
                 { header: 'Safety Stock', key: 'safety', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
@@ -633,9 +658,14 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Status', key: 'status', width: 13, align: 'center' },
             ],
             rows,
-            sumKeys: ['stock', 'po', 'shortage', 'suggested', 'stockValue'],
+            sumKeys: ['stock', 'soBooked', 'availableToSell', 'po', 'shortage', 'suggested', 'stockValue'],
             onRowStyled: (row, data) => {
-                styleStatusCell(row.getCell(15), data.status);
+                if ((data.availableToSell as number) < 0) {
+                    const c = row.getCell(7);
+                    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+                    c.font = { name: FONT_FAMILY, size: 10, bold: true, color: { argb: 'FFB91C1C' } };
+                }
+                styleStatusCell(row.getCell(17), data.status);
             },
         });
     }
@@ -657,6 +687,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 revPct: totalRev > 0 ? round2((item.annualRevenue / totalRev) * 100) : 0,
                 totalSalesQty: round1(item.totalSalesQty),
                 stock: round1(item.stock),
+                soBooked: round1(item.soBookedQty || 0),
+                availableToSell: round1(item.availableToSell ?? item.stock),
                 unit: item.unit,
                 stockValue: round0(item.stockValue),
                 turnover: round2(item.turnoverRate),
@@ -682,6 +714,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Revenue %', key: 'revPct', width: 12, align: 'right', numFmt: NUM_FMT_PCT },
                 { header: 'Total Terjual', key: 'totalSalesQty', width: 14, align: 'right', numFmt: NUM_FMT_DEC1 },
                 { header: 'Stock', key: 'stock', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
+                { header: 'SO Approved', key: 'soBooked', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0F766E' },
+                { header: 'Bisa Dijual', key: 'availableToSell', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0D9488' },
                 { header: 'Unit', key: 'unit', width: 8, align: 'center' },
                 { header: 'Nilai Stock', key: 'stockValue', width: 18, align: 'right', numFmt: NUM_FMT_IDR },
                 { header: 'Turnover', key: 'turnover', width: 10, align: 'right', numFmt: NUM_FMT_DEC2 },
@@ -708,6 +742,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                     name: item.name,
                     supplier: (item.supplier || '').trim() || 'Belum Diisi',
                     stock: round1(item.stock),
+                    soBooked: round1(item.soBookedQty || 0),
+                    availableToSell: round1(item.availableToSell ?? item.stock),
                     unit: item.unit,
                     avgDaily: round2(item.averageDailyUsage),
                     annualDemand,
@@ -732,6 +768,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Nama Barang', key: 'name', width: 34, align: 'left' },
                 { header: 'Supplier', key: 'supplier', width: 24, align: 'left' },
                 { header: 'Stock', key: 'stock', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
+                { header: 'SO Approved', key: 'soBooked', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0F766E' },
+                { header: 'Bisa Dijual', key: 'availableToSell', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0D9488' },
                 { header: 'Unit', key: 'unit', width: 8, align: 'center' },
                 { header: 'Avg/Hari', key: 'avgDaily', width: 11, align: 'right', numFmt: NUM_FMT_DEC2 },
                 { header: 'Annual Demand', key: 'annualDemand', width: 15, align: 'right', numFmt: NUM_FMT_INT },
@@ -742,9 +780,14 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Status', key: 'status', width: 13, align: 'center' },
             ],
             rows,
-            sumKeys: ['stock', 'annualDemand', 'eoq'],
+            sumKeys: ['stock', 'soBooked', 'availableToSell', 'annualDemand', 'eoq'],
             onRowStyled: (row, data) => {
-                styleStatusCell(row.getCell(13), data.status);
+                if ((data.availableToSell as number) < 0) {
+                    const c = row.getCell(7);
+                    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+                    c.font = { name: FONT_FAMILY, size: 10, bold: true, color: { argb: 'FFB91C1C' } };
+                }
+                styleStatusCell(row.getCell(15), data.status);
             },
         });
     }
@@ -765,6 +808,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 name: item.name,
                 supplier: (item.supplier || '').trim() || 'Belum Diisi',
                 stock: round1(item.stock),
+                soBooked: round1(item.soBookedQty || 0),
+                availableToSell: round1(item.availableToSell ?? item.stock),
                 unit: item.unit,
                 safety: round1(item.safetyStock),
                 rop: round1(item.reorderPoint),
@@ -792,6 +837,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Nama Barang', key: 'name', width: 34, align: 'left' },
                 { header: 'Supplier', key: 'supplier', width: 24, align: 'left' },
                 { header: 'Stock', key: 'stock', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
+                { header: 'SO Approved', key: 'soBooked', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0F766E' },
+                { header: 'Bisa Dijual', key: 'availableToSell', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0D9488' },
                 { header: 'Unit', key: 'unit', width: 8, align: 'center' },
                 { header: 'Safety', key: 'safety', width: 10, align: 'right', numFmt: NUM_FMT_DEC1 },
                 { header: 'ROP', key: 'rop', width: 10, align: 'right', numFmt: NUM_FMT_DEC1 },
@@ -805,10 +852,15 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Demand', key: 'demand', width: 13, align: 'center' },
             ],
             rows,
-            sumKeys: ['stock', 'po', 'shortage', 'suggested'],
+            sumKeys: ['stock', 'soBooked', 'availableToSell', 'po', 'shortage', 'suggested'],
             onRowStyled: (row, data) => {
                 styleStatusCell(row.getCell(2), data.alert);
-                styleAbcCell(row.getCell(16), data.abc);
+                if ((data.availableToSell as number) < 0) {
+                    const c = row.getCell(8);
+                    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+                    c.font = { name: FONT_FAMILY, size: 10, bold: true, color: { argb: 'FFB91C1C' } };
+                }
+                styleAbcCell(row.getCell(18), data.abc);
             },
         });
     }
@@ -824,6 +876,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 name: item.name,
                 supplier: (item.supplier || '').trim() || 'Belum Diisi',
                 stock: round1(item.stock),
+                soBooked: round1(item.soBookedQty || 0),
+                availableToSell: round1(item.availableToSell ?? item.stock),
                 unit: item.unit,
                 maxStock: round1(item.maxStock),
                 excess: round1(Math.max(0, item.stock - item.maxStock)),
@@ -847,6 +901,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Nama Barang', key: 'name', width: 34, align: 'left' },
                 { header: 'Supplier', key: 'supplier', width: 24, align: 'left' },
                 { header: 'Stock', key: 'stock', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
+                { header: 'SO Approved', key: 'soBooked', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0F766E' },
+                { header: 'Bisa Dijual', key: 'availableToSell', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0D9488' },
                 { header: 'Unit', key: 'unit', width: 8, align: 'center' },
                 { header: 'Max Stock', key: 'maxStock', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
                 { header: 'Excess', key: 'excess', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
@@ -872,6 +928,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 name: item.name,
                 supplier: (item.supplier || '').trim() || 'Belum Diisi',
                 stock: round1(item.stock),
+                soBooked: round1(item.soBookedQty || 0),
+                availableToSell: round1(item.availableToSell ?? item.stock),
                 unit: item.unit,
                 stockValue: round0(item.stockValue),
                 stockAge: item.stockAgeDays,
@@ -891,6 +949,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Nama Barang', key: 'name', width: 34, align: 'left' },
                 { header: 'Supplier', key: 'supplier', width: 24, align: 'left' },
                 { header: 'Stock', key: 'stock', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
+                { header: 'SO Approved', key: 'soBooked', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0F766E' },
+                { header: 'Bisa Dijual', key: 'availableToSell', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0D9488' },
                 { header: 'Unit', key: 'unit', width: 8, align: 'center' },
                 { header: 'Nilai Stock', key: 'stockValue', width: 18, align: 'right', numFmt: NUM_FMT_IDR },
                 { header: 'Umur Stock (hr)', key: 'stockAge', width: 15, align: 'right', numFmt: NUM_FMT_INT },
@@ -899,7 +959,7 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
             rows,
             sumKeys: ['stock', 'stockValue'],
             onRowStyled: (row, data) => {
-                styleAbcCell(row.getCell(9), data.abc);
+                styleAbcCell(row.getCell(11), data.abc);
             },
         });
     }
@@ -918,6 +978,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 revenue: round0(item.annualRevenue),
                 totalSalesQty: round1(item.totalSalesQty),
                 stock: round1(item.stock),
+                soBooked: round1(item.soBookedQty || 0),
+                availableToSell: round1(item.availableToSell ?? item.stock),
                 unit: item.unit,
                 avg2m: computeAvg2m(item, last2Indices),
                 turnover: round2(item.turnoverRate),
@@ -941,6 +1003,8 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Revenue', key: 'revenue', width: 18, align: 'right', numFmt: NUM_FMT_IDR },
                 { header: 'Total Terjual', key: 'totalSalesQty', width: 14, align: 'right', numFmt: NUM_FMT_DEC1 },
                 { header: 'Stock', key: 'stock', width: 12, align: 'right', numFmt: NUM_FMT_DEC1 },
+                { header: 'SO Approved', key: 'soBooked', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0F766E' },
+                { header: 'Bisa Dijual', key: 'availableToSell', width: 13, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: '0D9488' },
                 { header: 'Unit', key: 'unit', width: 8, align: 'center' },
                 { header: avg2mLabel, key: 'avg2m', width: 17, align: 'right', numFmt: NUM_FMT_DEC1, headerFill: 'D97706' },
                 { header: 'Turnover', key: 'turnover', width: 10, align: 'right', numFmt: NUM_FMT_DEC2 },
@@ -948,10 +1012,15 @@ export async function exportAllAnalysis(items: InventoryItem[], meta?: ExportMet
                 { header: 'Status', key: 'status', width: 13, align: 'center' },
             ],
             rows,
-            sumKeys: ['revenue', 'totalSalesQty', 'stock'],
+            sumKeys: ['revenue', 'totalSalesQty', 'stock', 'soBooked', 'availableToSell'],
             onRowStyled: (row, data) => {
                 styleAbcCell(row.getCell(5), data.abc);
-                styleStatusCell(row.getCell(13), data.status);
+                if ((data.availableToSell as number) < 0) {
+                    const c = row.getCell(10);
+                    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+                    c.font = { name: FONT_FAMILY, size: 10, bold: true, color: { argb: 'FFB91C1C' } };
+                }
+                styleStatusCell(row.getCell(15), data.status);
             },
         });
     }

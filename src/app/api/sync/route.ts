@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchAllSalesDataIncremental, fetchAllInventory, fetchWarehouseStock, saveWarehouseStockCache, saveItemSupplierCache, fetchAllPOOutstanding, syncProgress } from '@/lib/accurate';
+import { fetchAllSalesDataIncremental, fetchAllInventory, fetchWarehouseStock, saveWarehouseStockCache, saveItemSupplierCache, fetchAllPOOutstanding, fetchSOBookedData, syncProgress } from '@/lib/accurate';
 import { acquireSyncLock, releaseSyncLock } from '@/lib/sync-lock';
 
 // ─── In-memory sync state ────────────────────────────────────
@@ -142,6 +142,15 @@ export async function POST(request: NextRequest) {
                 poItemCount = poResult.poMap.size;
             } catch (poErr: any) {
                 console.warn('[Sync] PO Outstanding fetch failed (non-critical):', poErr.message);
+            }
+
+            // Phase 4b: Fetch SO Approved (belum DO) for Stock Bisa Dijual (non-critical)
+            try {
+                syncProgress.message = 'Mengambil SO Approved (Stock Bisa Dijual)...';
+                const soBooked = await fetchSOBookedData(branchId);
+                console.log(`[Sync] SO Booked refreshed: ${soBooked.bookedMap.size} items from ${soBooked.soCount} pending SOs`);
+            } catch (soErr: any) {
+                console.warn('[Sync] SO Booked fetch failed (non-critical):', soErr.message);
             }
 
             // Auto-trigger special warehouse snapshot (background, non-blocking)
