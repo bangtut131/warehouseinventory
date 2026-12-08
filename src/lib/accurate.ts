@@ -957,40 +957,67 @@ const WH_STOCK_CACHE_TTL = 2 * 60 * 60 * 1000; // 2 hours
 
 /**
  * Fetch warehouse stock for a single item via item/detail.do.
- * Returns an array of { warehouseId, warehouseName, quantity } entries.
+ * Retries up to maxRetries on HTTP 429, 5xx, timeout, or transient s=false.
+ * Returns null if all retries fail (so caller can preserve old cache instead of zeroing stock!).
  */
-async function fetchItemWarehouseStock(itemNo: string): Promise<{ warehouseId: number; warehouseName: string; quantity: number }[]> {
-  try {
-    const response = await accurateClient.get('/item/detail.do', {
-      params: { no: itemNo }
-    });
-    if (response.data?.s && response.data.d) {
-      const dwd = response.data.d.detailWarehouseData;
-      if (Array.isArray(dwd)) {
-        return dwd.map((w: any) => ({
-          warehouseId: w.id,
-          warehouseName: w.name || '',
-          quantity: w.unit1Quantity || 0,
-        }));
+async function fetchItemWarehouseStock(
+  itemNo: string,
+  maxRetries: number = 4
+): Promise<{ warehouseId: number; warehouseName: string; quantity: number }[] | null> {
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await accurateClient.get('/item/detail.do', {
+        params: { no: itemNo }
+      });
+      if (response.data?.s && response.data.d) {
+        const dwd = response.data.d.detailWarehouseData;
+        if (Array.isArray(dwd)) {
+          return dwd.map((w: any) => ({
+            warehouseId: w.id,
+            warehouseName: w.name || '',
+            quantity: w.unit1Quantity || 0,
+          }));
+        }
+        return [];
+      }
+      // API returned s=false — retry on rate-limit/transient message
+      if (attempt < maxRetries) {
+        const delay = 1500 * Math.pow(2, attempt - 1);
+        await new Promise(resolve => setTimeout(resolve, delay));
+        continue;
+      }
+      return null;
+    } catch (err: any) {
+      const status = err.response?.status;
+      if (attempt < maxRetries) {
+        const delay = status === 429 ? 2000 * Math.pow(2, attempt - 1) : 1000 * attempt;
+        console.warn(`[Accurate] Warehouse stock ${itemNo} failed (${status || 'ERR'}, attempt ${attempt}/${maxRetries}). Retrying in ${delay}ms...`);
+        await new Promise(resolve => setTimeout(resolve, delay));
+      } else {
+        console.error(`[Accurate] Warehouse stock ${itemNo} FAILED after ${maxRetries} attempts: ${err.message}`);
+        return null;
       }
     }
-    return [];
-  } catch {
-    return [];
   }
+  return null;
 }
 
 /**
  * Batch fetch warehouse stock for all items.
- * Returns a Map: itemNo â†’ Map(warehouseId â†’ quantity)
+ * - Retries failed items in a second pass.
+ * - Preserves previous cached warehouse stock for any item that still fails (NEVER zeroes out stock on API error).
  */
 export async function fetchWarehouseStock(
   itemNos: string[],
-  batchSize: number = 10,
+  batchSize: number = 6,
   onProgress?: (done: number, total: number) => void
 ): Promise<WarehouseStockMap> {
   const stockMap: WarehouseStockMap = new Map();
+  const failedItemNos: string[] = [];
   const total = itemNos.length;
+
+  // Load existing cache as safety fallback for any failed items
+  const existingCache = await loadWarehouseStockCache();
 
   console.log(`[Accurate] Phase 3: Fetching warehouse stock for ${total} items (batch ${batchSize})...`);
 
@@ -1004,6 +1031,10 @@ export async function fetchWarehouseStock(
     );
 
     batchResults.forEach(({ itemNo, whData }) => {
+      if (whData === null) {
+        failedItemNos.push(itemNo);
+        return;
+      }
       const whMap = new Map<number, number>();
       whData.forEach(w => {
         if (w.quantity !== 0) {
@@ -1014,6 +1045,30 @@ export async function fetchWarehouseStock(
     });
 
     if (onProgress) onProgress(Math.min(i + batchSize, total), total);
+  }
+
+  // Retry pass for any items that failed in main pass
+  if (failedItemNos.length > 0) {
+    console.warn(`[Accurate] Phase 3: ${failedItemNos.length} items failed warehouse stock fetch. Retrying individually...`);
+    let recovered = 0;
+    for (const itemNo of failedItemNos) {
+      await new Promise(resolve => setTimeout(resolve, 400));
+      const whData = await fetchItemWarehouseStock(itemNo, 4);
+      if (whData !== null) {
+        const whMap = new Map<number, number>();
+        whData.forEach(w => {
+          if (w.quantity !== 0) {
+            whMap.set(w.warehouseId, w.quantity);
+          }
+        });
+        stockMap.set(itemNo, whMap);
+        recovered++;
+      } else if (existingCache?.has(itemNo)) {
+        // Preserve previous known warehouse stock instead of wiping to 0
+        stockMap.set(itemNo, existingCache.get(itemNo)!);
+      }
+    }
+    console.log(`[Accurate] Phase 3 retry done: recovered ${recovered}/${failedItemNos.length} (preserved old cache for remaining failures)`);
   }
 
   console.log(`[Accurate] Phase 3 done: warehouse stock for ${stockMap.size} items`);
@@ -1614,22 +1669,20 @@ async function fetchSOList(branchId?: number, fromDate?: string, toDate?: string
           let datesOlderThanFromDate = 0;
 
           list.forEach((so: any) => {
-            const status = (so.statusName || '').toLowerCase().trim();
-            if (EXCLUDE_STATUSES.includes(status)) return;
-            // If statuses filter is specified, only include matching ones
-            if (isStatusFiltered && !includeStatuses.includes(status)) return;
-
-            // Client-side date filtering
+            // Check date cutoff FIRST (before status filter!) so early-exit works even when filtering by status
             if (fromDateParsed || toDateParsed) {
               const soDate = parseAccurateDate(so.transDate);
-              // Since it's sorted transDate|desc, if we hit a date older than fromDateParsed,
-              // we can keep a count to potentially stop fetching.
               if (fromDateParsed && soDate < fromDateParsed) {
                  datesOlderThanFromDate++;
                  return;
               }
               if (toDateParsed && soDate > toDateParsed) return;
             }
+
+            const status = (so.statusName || '').toLowerCase().trim();
+            if (EXCLUDE_STATUSES.includes(status)) return;
+            // If statuses filter is specified, only include matching ones
+            if (isStatusFiltered && !includeStatuses.includes(status)) return;
 
             matchesInPage++;
             allSOs.push({
@@ -1880,6 +1933,7 @@ const SO_BOOKED_CACHE_KEY = 'so-booked-cache';
 export interface SOBookedEntry {
   total: number;                      // Total qty booked in base unit across all warehouses
   byWarehouse: Record<number, number>; // Qty booked in base unit per warehouseId
+  byBranch?: Record<number, number>;   // Qty booked in base unit per branchId
 }
 
 export type SOBookedMap = Map<string, SOBookedEntry>;
@@ -1887,7 +1941,7 @@ export type SOBookedMap = Map<string, SOBookedEntry>;
 const PENDING_DO_STATUSES = ['menunggu diproses', 'sebagian diproses'];
 
 /**
- * Aggregate approved pending-DO SO quantities (in base unit) per itemNo and per warehouseId.
+ * Aggregate approved pending-DO SO quantities (in base unit) per itemNo, per warehouseId, and per branchId.
  * Only counts SOs with approvalStatus === 'APPROVED' and statusName in ['Menunggu diproses', 'Sebagian diproses'].
  */
 export function buildSOBookedMapFromSOs(soList: SOData[]): SOBookedMap {
@@ -1909,12 +1963,16 @@ export function buildSOBookedMapFromSOs(soList: SOData[]): SOBookedMap {
 
       let entry = map.get(itemNo);
       if (!entry) {
-        entry = { total: 0, byWarehouse: {} };
+        entry = { total: 0, byWarehouse: {}, byBranch: {} };
         map.set(itemNo, entry);
       }
       entry.total += bookedBase;
       if (di.warehouseId) {
         entry.byWarehouse[di.warehouseId] = (entry.byWarehouse[di.warehouseId] || 0) + bookedBase;
+      }
+      if (so.branchId) {
+        if (!entry.byBranch) entry.byBranch = {};
+        entry.byBranch[so.branchId] = (entry.byBranch[so.branchId] || 0) + bookedBase;
       }
     }
   }

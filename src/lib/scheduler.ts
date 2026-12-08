@@ -188,7 +188,11 @@ export async function executeSyncJob(trigger: 'scheduled' | 'manual' = 'schedule
 
         const allItems = await fetchAllInventory();
         await saveItemSupplierCache(allItems);
-        const itemNos = allItems.map(item => item.no).filter(Boolean);
+        // Only fetch warehouse stock for active INVENTORY items (skip 1000+ GROUP/paket & suspended items)
+        const itemNos = allItems
+            .filter(item => !item.suspended && (!item.itemType || item.itemType === 'INVENTORY'))
+            .map(item => item.no)
+            .filter(Boolean);
         syncProgress.total = itemNos.length;
 
         const warehouseStockMap = await fetchWarehouseStock(itemNos, 6, (done, total) => {

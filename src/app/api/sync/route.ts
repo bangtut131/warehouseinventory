@@ -111,10 +111,13 @@ export async function POST(request: NextRequest) {
             syncProgress.done = 0;
             syncProgress.message = 'Mengambil stock per gudang & data supplier...';
 
-            // Get all item numbers from inventory list
+            // Get active INVENTORY item numbers only (skip 1000+ GROUP/paket & suspended items)
             const allItems = await fetchAllInventory();
             await saveItemSupplierCache(allItems);
-            const itemNos = allItems.map(item => item.no).filter(Boolean);
+            const itemNos = allItems
+                .filter(item => !item.suspended && (!item.itemType || item.itemType === 'INVENTORY'))
+                .map(item => item.no)
+                .filter(Boolean);
             syncProgress.total = itemNos.length;
 
             const warehouseStockMap = await fetchWarehouseStock(itemNos, 6, (done, total) => {

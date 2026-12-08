@@ -448,7 +448,11 @@ export async function GET(request: NextRequest) {
             // Keeps negative values so user can monitor & cross-check oversold items.
             const soBookedEntry = soBookedMap?.get(item.no);
             const rawSoBooked = soBookedEntry
-                ? (warehouseId ? (soBookedEntry.byWarehouse[warehouseId] || 0) : soBookedEntry.total)
+                ? (warehouseId
+                    ? (soBookedEntry.byWarehouse[warehouseId] || 0)
+                    : branchId
+                        ? (soBookedEntry.byBranch?.[branchId] ?? 0)
+                        : soBookedEntry.total)
                 : 0;
             const soBookedQty = (isBulkUnit && sakConversion > 0)
                 ? parseFloat((rawSoBooked / sakConversion).toFixed(2))

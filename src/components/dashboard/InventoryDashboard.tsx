@@ -237,9 +237,10 @@ export default function InventoryDashboard() {
         };
     }, []);
 
+    // Fetch on initial mount AND automatically whenever Cabang or Gudang filter changes
     useEffect(() => {
         fetchData();
-    }, []);
+    }, [selectedBranch, selectedWarehouse]);
 
     // Handle quick preset selection
     const applyDatePreset = (preset: string) => {
